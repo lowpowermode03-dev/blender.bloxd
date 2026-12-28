@@ -26,3 +26,5 @@ The editor, renderer, geometry, and included pixel art are independently authore
 ## Roadmap
 
 See [ROADMAP.md](ROADMAP.md) for planned extensions and compatibility research.
+Made using ChatGPT Codex using Luna 6 medium.
+I am using AI only in this project as I am lazy.
