@@ -1,4 +1,6 @@
 import {Batch,box,compose,multiply,identity,modelGeometry,mobGeometry,transform,sampleClip,boneMatrices,translate,bonePivots} from './engine.js';
+import {channelValue,setChannel,curveValue,channelsFor} from './curves.js';
+import {objectMatrix} from './scene-graph.js';
 export const uid=()=>globalThis.crypto?.randomUUID?.()||Math.random().toString(36).slice(2);
 export const BLOCK_SIZE=.72;
 export const PLAYER_SCALE=BLOCK_SIZE;
@@ -47,10 +49,14 @@ export function evaluate(obj,frame){
   const ac=a.color||obj.color,bc=b.color||obj.color;
   if(Array.isArray(ac)&&Array.isArray(bc))extra.color=blend(ac,bc);
   for(const k of ['visible','tile'])if(a[k]!==undefined)extra[k]=a[k];
-  return {...obj,pos:blend(a.pos,b.pos),rot:blend(a.rot,b.rot),scale:blend(a.scale,b.scale),pose,...extra};
+  const result={...obj,pos:blend(a.pos,b.pos),rot:blend(a.rot,b.rot),scale:blend(a.scale,b.scale),pose,...extra};
+  for(const channel of channelsFor(a,b))setChannel(result,channel,curveValue(a,b,channel,frame));
+  return result;
 }
 export function insertKey(obj,frame,value=obj){
   const key={frame,pos:[...value.pos],rot:[...value.rot],scale:[...value.scale],pose:JSON.parse(JSON.stringify(value.pose||{}))};
+  const curves=value.curves||obj.keys?.find(k=>k.frame===frame)?.curves;
+  if(curves)key.curves=structuredClone(curves);
   for(const field of ['power','fov','color','visible','tile'])if(value[field]!==undefined)key[field]=structuredClone(value[field]);
   obj.keys=(obj.keys||[]).filter(k=>k.frame!==frame);obj.keys.push(key);obj.keys.sort((a,b)=>a.frame-b.frame);
 }
@@ -75,10 +81,11 @@ export function buildWorld(project,resources,showGrid=true,helpers=true){
       box(batch,compose([0,-2.22,i],[0,0,0],[36,.004,.009]),'white',0,col);
     }
   }
+  const matrices=new Map();
   for(const obj of project.objects){
     if(!obj.visible)continue;
     const value=evaluate(obj,project.frame);
-    let m=compose(value.pos,value.rot,value.scale);
+    let m=objectMatrix(project,obj,evaluate,matrices);
     if(obj.parentActor){
       const parent=project.objects.find(o=>o.id===obj.parentActor&&o.type==='actor');
       if(parent){
@@ -164,7 +171,13 @@ export function buildWorld(project,resources,showGrid=true,helpers=true){
       }
       for(const mesh of meshes)if(resources.rig.meshes[mesh])modelGeometry(batch,resources.rig,m,'models',value.pose,mesh);
     } else if(obj.type==='block'){
-      const t=tile(obj.tile);box(batch,multiply(m,compose([0,.36,0],[0,0,0],[.72,.72,.72])),'tiles',obj.tile==='grass_block_side'?grass:t);
+      const t=tile(obj.tile),material=obj.tile==='grass_block_side'?grass:t;
+      const part=(p,s)=>box(batch,multiply(m,compose(p,[0,0,0],s)),'tiles',material);
+      if(obj.shape==='slab')part([0,.18,0],[.72,.36,.72]);
+      else if(obj.shape==='stairs'){part([0,.18,0],[.72,.36,.72]);part([0,.54,-.18],[.72,.36,.36]);}
+      else if(obj.shape==='pane')part([0,.36,0],[.08,.72,.72]);
+      else if(obj.shape==='fence'){part([0,.36,0],[.18,.72,.18]);part([0,.47,0],[.72,.12,.12]);part([0,.23,0],[.72,.10,.10]);}
+      else part([0,.36,0],[.72,.72,.72]);
     } else if(obj.type==='mob'||obj.type==='item'){
       const res=resources.models.get(obj.asset);
       if(res){
@@ -177,6 +190,19 @@ export function buildWorld(project,resources,showGrid=true,helpers=true){
     const lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];
     for(const [k,v] of batch.groups)for(let i=before.get(k)||0;i<v.length;i+=11)for(let j=0;j<3;j++){lo[j]=Math.min(lo[j],v[i+j]);hi[j]=Math.max(hi[j],v[i+j]);}
     if(Number.isFinite(lo[0]))bounds.set(obj.id,{lo,hi});
+    const opacity=Math.max(0,Math.min(1,obj.opacity??1)),tint=obj.tint||[1,1,1];
+    if(opacity<1||tint.some(v=>v!==1)){
+      for(const [key,verts] of [...batch.groups]){
+        if(key.includes('\x1f'))continue;
+        const start=before.get(key)||0;
+        for(let i=start;i<verts.length;i+=11)for(let c=0;c<3;c++)verts[i+8+c]*=tint[c]??1;
+        if(opacity<1&&verts.length>start){
+          const moved=verts.splice(start),dest=key+'\x1f'+opacity;
+          if(!batch.groups.has(dest))batch.groups.set(dest,[]);const out=batch.groups.get(dest);
+          for(let i=0;i<moved.length;i++)out.push(moved[i]);
+        }
+      }
+    }
   }
   return {batch,bounds};
 }

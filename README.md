@@ -28,6 +28,12 @@ Insert keys with I or the properties panel. Scrub the timeline, drag diamonds to
 
 Save and open project JSON from the Project menu. Local recovery uses browser storage. Export produces a clean PNG frame or a WebM animation when the browser supports MediaRecorder. If a camera exists, exports use the active camera cut or the first visible camera. Without a camera, exports use the viewport.
 
+The graph button opens per-channel curves for transforms and character joints. Select a key to reveal its Bézier handles. Tools contains saved animation actions, groups, glTF interchange, lighting, shader editing, local tab collaboration and PNG sequence rendering. Properties provides parenting, copy-location, copy-rotation and track-to constraints, material tint and opacity, and block shapes.
+
+GLSL compiles into the live WebGL viewport. WGSL compiles in a separate WebGPU shader preview when a compatible adapter is available. The preview expects vertex and fragment entry points named `vs` and `fs` and a 16-byte parameter uniform at group 0, binding 0.
+
+Image sequences render frames independently into a ZIP, with a limit of 240 frames per export. glTF 2.0 export captures the current scene as a static snapshot. Import supports embedded JSON buffers, triangle meshes and the first embedded base-color texture. Local collaboration synchronizes tabs on the same browser and origin through BroadcastChannel.
+
 ## Imports
 
 Skin import accepts a transparent 64 × 64 PNG using the character UV layout. Download the current texture from the skin dialog for a template. OBJ imports support polygon faces and UV coordinates. Image planes accept PNG, JPEG and WebP. Audio imports are limited to 3 MB per file.
@@ -40,12 +46,16 @@ Recording JSON creates editable player keyframes:
 
     {"players":[{"name":"Player","preset":"bob","frames":[{"frame":1,"position":[0,0,0],"rotation":[0,0,0],"pose":{"2":[0,20,0]}}]}]}
 
-The recording importer handles this documented JSON format. Native Bloxd replay files and arbitrary world formats require an adapter.
+Scene → Import Bloxd schematic reads the Avro-encoded `.bloxdschem` chunk format. Known block names are mapped to the visual library, and unmapped types are reported and skipped. Imports are limited to 20,000 visible blocks. Scene → Import decoded replay accepts JSON with `meta.tickRate` and `ticks[].players[]` snapshots containing `id`, `position`, and optional `yaw` and `pitch`. Raw `.bloxdreplay` files require a version-specific binary decoder. The separate recording importer handles the JSON format shown above.
+
+The numeric block-name lookup is derived from the factual ID list in [replayutils](https://github.com/quentin-x/replayutils/blob/main/block-names.js). The schematic format was researched using the public [format handler](https://github.com/hansdiewurst/converter/blob/main/src/schematic-handlers/bloxdschem.ts). No third-party editor or decoder code is executed.
 
 ## Assets and development
 
 The visual pack contains 2,079 PNG, model and data entries in approximately 28 MB of chunks. Its index maps filenames to offsets and chunks are fetched on demand. See [ASSET-CREDITS.md](ASSET-CREDITS.md) for attribution and rights considerations.
 
 Run tests with `npm test` or `node --test tests/*.test.mjs`. The main modules are `engine.js` for WebGL and math, `resources.js` for assets, `world.js` for scene data, `editor-tools.js` for editing operations, `workbench.js` for editor tools and `studio.js` for the interface. `tools/pack.mjs` packs a locally supplied asset directory.
+
+Run `node build.mjs` to produce the static `dist` directory. Vercel uses `vercel.json` to build and serve that directory. The GitHub main branch is connected to the existing Vercel project.
 
 See [ROADMAP.md](ROADMAP.md) for remaining work. The reference editor is never executed.

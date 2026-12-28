@@ -7,6 +7,7 @@
   <title>blender.bloxd — Voxel Studio</title>
   <link rel="stylesheet" href="./styles.css">
   <link rel="stylesheet" href="./workbench.css">
+  <link rel="stylesheet" href="./advanced.css">
 </head>
 <body>
   <header class="app-header">
@@ -18,6 +19,7 @@
       <button class="icon-button" id="redo" title="Redo (Ctrl+Shift+Z)" data-icon="redo"></button>
       <button class="button secondary compact-toggle" id="libraryToggle"><span class="icon" data-icon="layers"></span> Assets</button>
       <button class="button secondary" id="sceneMenu"><span class="icon" data-icon="sliders"></span> Scene</button>
+      <button class="button secondary" id="advancedMenu">Tools</button>
       <span class="header-divider"></span>
       <button class="button secondary" id="projectMenu"><span class="icon" data-icon="folder"></span> Project <span class="icon small" data-icon="chevron"></span></button>
       <button class="button primary" id="exportMenu"><span class="icon" data-icon="download"></span> Export</button>
@@ -80,6 +82,7 @@
           </div>
           <div class="frame-controls"><label>Frame <input id="frameInput" type="number" min="1" max="240" value="1"></label><span class="fps">24 fps</span></div>
           <button class="icon-button" id="timelineMenu" title="Timeline settings and keyframes" data-icon="sliders"></button>
+          <button class="icon-button" id="graphButton" title="Graph editor">ƒ</button>
         </div>
         <div class="timeline-body"><div class="track-labels" id="trackLabels"></div><div class="timeline-scroll" id="timelineScroll"><canvas id="timelineCanvas"></canvas></div></div>
       </section>

@@ -166,8 +166,9 @@ void main(){P=p;N=n;U=uv;C=tint;L=lightVP*vec4(p,1.);gl_Position=vp*vec4(p,1.);}
 const fragment=`#version 300 es
 precision highp float;
 in vec3 N; in vec2 U; in vec3 C; in vec3 P; in vec4 L;
-uniform sampler2D tex; uniform sampler2D shadowTex; uniform bool lit; uniform vec3 eye;
+uniform sampler2D tex; uniform sampler2D shadowTex; uniform bool lit; uniform vec3 eye; uniform float materialOpacity;
 uniform vec3 sunDirection; uniform vec3 ambientColor; uniform float sunPower; uniform float exposure;
+uniform float fogDensity; uniform vec3 fogColor; uniform bool filmic;
 uniform int pointCount; uniform int shadowQuality; uniform vec3 pointPosition[4]; uniform vec3 pointColor[4]; uniform float pointPower[4];
 out vec4 outColor;
 void main(){
@@ -189,12 +190,15 @@ void main(){
    light+=pointColor[i]*pointPower[i]*max(dot(n,normalize(delta)),0.)/(1.+dist*dist*2.);
  }
  vec3 col=pow(max(texel.rgb*C,vec3(0.)),vec3(2.2))*light*exposure;
- col=pow(max(col,vec3(0.)),vec3(1./2.2));outColor=vec4(col,texel.a);
+ if(filmic)col=clamp((col*(2.51*col+.03))/(col*(2.43*col+.59)+.14),0.,1.);
+ col=pow(max(col,vec3(0.)),vec3(1./2.2));
+ col=mix(col,fogColor,1.-exp(-fogDensity*length(P-eye)));outColor=vec4(col,texel.a*materialOpacity);
 }`;
 const depthVert=`#version 300 es
 layout(location=0) in vec3 p; uniform mat4 vp; void main(){gl_Position=vp*vec4(p,1.);}`;
 const depthFrag=`#version 300 es
 precision mediump float; void main(){}`;
+export const DEFAULT_FRAGMENT=fragment;
 export class Renderer {
   constructor(canvas){
     this.canvas=canvas;const gl=this.gl=canvas.getContext('webgl2',{alpha:true,antialias:true,preserveDrawingBuffer:true});
@@ -204,17 +208,29 @@ export class Renderer {
       const p=gl.createProgram();gl.attachShader(p,compile(gl.VERTEX_SHADER,vs));gl.attachShader(p,compile(gl.FRAGMENT_SHADER,fs));gl.linkProgram(p);
       if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));return p;
     };
-    this.program=program(vertex,fragment);this.depthProgram=program(depthVert,depthFrag);
+    this.program=program(vertex,fragment);this.defaultProgram=this.program;this.depthProgram=program(depthVert,depthFrag);
     this.vao=gl.createVertexArray();gl.bindVertexArray(this.vao);this.buffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,this.buffer);
     let off=0;[3,3,2,3].forEach((n,i)=>{gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,n,gl.FLOAT,false,44,off*4);off+=n;});
-    this.textures=new Map();this.texture('white',null);
+    this.textures=new Map();this.textureSources=new Map();this.texture('white',null);
     this.shadow=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,this.shadow);
     gl.texImage2D(gl.TEXTURE_2D,0,gl.DEPTH_COMPONENT24,2048,2048,0,gl.DEPTH_COMPONENT,gl.UNSIGNED_INT,null);
     for(const [p,v] of [[gl.TEXTURE_MIN_FILTER,gl.NEAREST],[gl.TEXTURE_MAG_FILTER,gl.NEAREST],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]])gl.texParameteri(gl.TEXTURE_2D,p,v);
     this.fb=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,this.fb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.TEXTURE_2D,this.shadow,0);gl.drawBuffers([gl.NONE]);gl.readBuffer(gl.NONE);gl.bindFramebuffer(gl.FRAMEBUFFER,null);
     this.lightVP=multiply(ortho(-10,10,-10,10,.1,45),lookAt([-10,18,12],[0,0,0]));
   }
+  setFragment(source){
+    const gl=this.gl;
+    if(!source){if(this.program!==this.defaultProgram)gl.deleteProgram(this.program);this.program=this.defaultProgram;return;}
+    const compile=(type,text)=>{const s=gl.createShader(type);gl.shaderSource(s,text);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)){const err=gl.getShaderInfoLog(s);gl.deleteShader(s);throw Error(err);}return s;};
+    const vs=compile(gl.VERTEX_SHADER,vertex);let fs,p;
+    try{
+      fs=compile(gl.FRAGMENT_SHADER,source);p=gl.createProgram();gl.attachShader(p,vs);gl.attachShader(p,fs);gl.linkProgram(p);
+      if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));
+      if(this.program!==this.defaultProgram)gl.deleteProgram(this.program);this.program=p;
+    }catch(e){if(p)gl.deleteProgram(p);throw e;}finally{gl.deleteShader(vs);if(fs)gl.deleteShader(fs);}
+  }
   texture(key,image){
+    if(image)this.textureSources.set(key,image);
     const gl=this.gl,t=this.textures.get(key)||gl.createTexture();this.textures.set(key,t);gl.bindTexture(gl.TEXTURE_2D,t);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);
     if(image)gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,image);
@@ -223,7 +239,7 @@ export class Renderer {
   }
   render(batch,vp,eye,lit=true,settings={}){
     const gl=this.gl, loc=(p,n)=>gl.getUniformLocation(p,n), matrix=(p,n,m)=>gl.uniformMatrix4fv(loc(p,n),false,new Float32Array(m));
-    const draw=()=>{for(const [key,verts] of batch.groups){gl.bindBuffer(gl.ARRAY_BUFFER,this.buffer);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(verts),gl.DYNAMIC_DRAW);gl.drawArrays(gl.TRIANGLES,0,verts.length/11);}};
+    const draw=()=>{for(const [key,verts] of batch.groups){if(key.includes('\x1f'))continue;gl.bindBuffer(gl.ARRAY_BUFFER,this.buffer);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(verts),gl.DYNAMIC_DRAW);gl.drawArrays(gl.TRIANGLES,0,verts.length/11);}};
     gl.bindVertexArray(this.vao);gl.enable(gl.DEPTH_TEST);gl.disable(gl.CULL_FACE);
     const sun=settings.sunDirection||[-.55,1,.7],shadows=lit&&settings.quality!=='Low';
     this.lightVP=multiply(ortho(-10,10,-10,10,.1,45),lookAt(mul(norm(sun),24),[0,0,0]));
@@ -238,6 +254,9 @@ export class Renderer {
     gl.uniform3fv(loc(p,'ambientColor'),settings.ambient||[.47,.53,.66]);
     gl.uniform1f(loc(p,'sunPower'),settings.sunPower??1);
     gl.uniform1f(loc(p,'exposure'),settings.exposure??1);
+    gl.uniform1f(loc(p,'fogDensity'),settings.fogDensity??0);
+    gl.uniform3fv(loc(p,'fogColor'),settings.fogColor||[.2,.22,.25]);
+    gl.uniform1i(loc(p,'filmic'),settings.filmic?1:0);
     const lights=(settings.lights||[]).slice(0,4);
     gl.uniform1i(loc(p,'pointCount'),lights.length);
     lights.forEach((l,i)=>{
@@ -246,9 +265,15 @@ export class Renderer {
       gl.uniform1f(loc(p,'pointPower['+i+']'),l.power??2);
     });
     gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,this.shadow);gl.uniform1i(loc(p,'shadowTex'),1);gl.uniform1i(loc(p,'tex'),0);
-    for(const [key,verts] of batch.groups){
-      gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,this.textures.get(key)||this.textures.get('white'));
+    const groups=[...batch.groups].filter(([,v])=>v.length).sort(([a],[b])=>Number(a.includes('\x1f'))-Number(b.includes('\x1f')));
+    for(const [key,verts] of groups){
+      const [texture,alpha]=key.split('\x1f');
+      if(alpha!==undefined){gl.enable(gl.BLEND);gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);gl.depthMask(false);}
+      else{gl.disable(gl.BLEND);gl.depthMask(true);}
+      gl.uniform1f(loc(p,'materialOpacity'),alpha===undefined?1:Number(alpha));
+      gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,this.textures.get(texture)||this.textures.get('white'));
       gl.bindBuffer(gl.ARRAY_BUFFER,this.buffer);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(verts),gl.DYNAMIC_DRAW);gl.drawArrays(gl.TRIANGLES,0,verts.length/11);
     }
+    gl.depthMask(true);gl.disable(gl.BLEND);
   }
 }

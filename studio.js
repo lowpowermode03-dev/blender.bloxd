@@ -3,12 +3,14 @@ import {Resources,boneNames,titleCase} from './resources.js';
 import {entity,initialProject,evaluate,insertKey,applyClip,buildWorld,migrateProject,BLOCK_SIZE,PLAYER_SCALE} from './world.js';
 import {mirrorPose,rigBounds,rayBox,setAtFrame,cameraRotation,cameraView,shotAt,snapBlock,parseSceneImport,parseRecording,moveSelection} from './editor-tools.js';
 import {installWorkbench} from './workbench.js';
+import {installAdvanced} from './advanced.js';
+import {zipFiles} from './sequence.js';
 import {icon,hydrate} from './icons.js';
 const $=id=>document.getElementById(id), esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const canvas=$('scene'),overlay=$('overlay'),viewport=$('viewport'),ctx=overlay.getContext('2d');
 hydrate();
 let projectData=initialProject(),renderer,resources,store,world,dirty=true,grid=true,lit=true,tool='select',category='Actors',bone=2;
-let playing=false,recording=false,lastTime=0,accum=0,undoStack=[],redoStack=[],saveTimer,toastTimer,drag=null,handles=[],vp,eye,viewW=1,viewH=1,workbench,viewTarget=[0,0,0],viewFov=42;
+let playing=false,recording=false,lastTime=0,accum=0,undoStack=[],redoStack=[],saveTimer,toastTimer,drag=null,handles=[],vp,eye,viewW=1,viewH=1,workbench,advanced,viewTarget=[0,0,0],viewFov=42;
 const camera={yaw:.55,pitch:.34,distance:9.6,target:[0,-.05,0],mode:'Perspective'};
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
 function notify(s){$('toast').textContent=s;$('toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,2300);}
@@ -121,6 +123,7 @@ function refreshInspector(){
   $('deleteKey').onclick=()=>edit(()=>o.keys=o.keys.filter(k=>k.frame!==projectData.frame));
   $('duplicate').onclick=duplicate; $('deleteObject').onclick=removeObject;
   workbench?.inspector(o,v);
+  advanced?.inspector(o);
 }
 function duplicate(){const o=selected();if(!o)return;edit(()=>{
   const copy=structuredClone(o);copy.id=crypto.randomUUID();copy.name+=' copy';copy.pos[0]+=.8;copy.keys=[];projectData.objects.push(copy);projectData.selected=copy.id;
@@ -413,6 +416,29 @@ function renderCleanFrame(){
   const out=exportCanvas();dirty=true;lastRender='';return out;
 }
 function exportFrame(){renderCleanFrame().toBlob(b=>{if(b)download(b,filename()+'_f'+projectData.frame+'.png');},'image/png');}
+function exportSequence(){
+  if(recording)return;
+  dialog('Image sequence','<label class="prop-label">First frame</label><input class="prop-input" id="seqStart" type="number" min="1" value="1">'+
+    '<label class="prop-label">Last frame</label><input class="prop-input" id="seqEnd" type="number" min="1" value="'+Math.min(projectData.end,240)+'">'+
+    '<p class="prop-help">Renders up to 240 PNG frames into a ZIP archive.</p><button class="wide-button" id="seqRender">Render sequence</button><p id="seqStatus"></p>');
+  $('seqRender').onclick=async()=>{
+    const start=clamp(Math.round(+$('seqStart').value||1),1,projectData.end),end=clamp(Math.round(+$('seqEnd').value||start),start,projectData.end);
+    if(end-start>=240){$('seqStatus').textContent='Choose at most 240 frames.';return;}
+    const old=projectData.frame,files=[];let cancelled=false;
+    const cancel=()=>{cancelled=true;};$('dialog').addEventListener('close',cancel,{once:true});
+    recording=true;playing=false;$('seqRender').disabled=true;
+    try{
+      for(let f=start;f<=end&&!cancelled;f++){
+        projectData.frame=f;const c=renderCleanFrame(),blob=await new Promise(ok=>c.toBlob(ok,'image/png'));
+        if(!blob)throw Error('PNG encoding failed');
+        files.push({name:'frame_'+String(f).padStart(5,'0')+'.png',bytes:new Uint8Array(await blob.arrayBuffer())});
+        if(!cancelled)$('seqStatus').textContent='Rendered '+files.length+' / '+(end-start+1);
+      }
+      if(!cancelled){download(zipFiles(files),filename()+'_frames.zip');$('dialog').close();notify('Sequence exported');}
+    }catch(e){notify(e.message);}
+    finally{recording=false;projectData.frame=old;dirty=true;refreshUI();}
+  };
+}
 async function exportVideo(){
   if(recording)return;
   if(!window.MediaRecorder||!HTMLCanvasElement.prototype.captureStream){notify('WebM recording is unavailable in this browser');return;}
@@ -497,6 +523,7 @@ function bindUI(){
 }
 let lastRender='';
 function loop(now){
+  advanced?.syncShader();
   workbench?.tick(now);
   if(!recording){
     if(playing){
@@ -535,6 +562,13 @@ async function init(){
       setTool,changeFrame,rayAt,screen,frameSelection,menu,icon,download,
       redraw(){dirty=true;},save(){invalidate();},stopPlayback(){if(playing)togglePlay();}
     });
+    advanced=installAdvanced({
+      get project(){return projectData;},get resources(){return resources;},get renderer(){return renderer;},
+      selected,select,edit,remember,notify,dialog,menu,download,restore,refreshUI,stopPlayback(){if(playing)togglePlay();},
+      redraw(){dirty=true;},save:invalidate,exportSequence,loadSurfaces:()=>workbench.loadSurfaces(),
+      snapshotBatch:()=>buildWorld(projectData,resources,false,false).batch
+    });
+    refreshInspector();
     await workbench.loadSurfaces();resize();new ResizeObserver(resize).observe(viewport);renderLibrary();requestAnimationFrame(loop);
   }catch(err){
     console.error(err);viewport.insertAdjacentHTML('beforeend',`<div class="toast" style="white-space:normal">Studio could not start. ${esc(err.message)}. Open through a local HTTP server.</div>`);

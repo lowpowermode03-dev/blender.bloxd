@@ -1,6 +1,7 @@
 import {add,sub,mul,norm,cross,rad,transform} from './engine.js';
 import {entity,evaluate,insertKey,BLOCK_SIZE,PLAYER_SCALE} from './world.js';
 import {rigBounds,rayBox,mirrorPose,setAtFrame,cameraRotation,cameraView,shotAt,snapBlock,parseSceneImport,parseRecording,moveSelection} from './editor-tools.js';
+import {readSchematic,schematicObjects,decodedReplayObjects} from './formats.js';
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
@@ -79,7 +80,9 @@ export function installWorkbench(api){
       }else if(o.type==='picture'&&o.imageData){
         o.surfaceKey='surface:'+o.id;await loadTexture(o.surfaceKey,o.imageData);
       }else if(o.type==='mesh'&&o.objText){
-        o.asset='mesh:'+o.id;api.resources.models.set(o.asset,{model:parseOBJ(o.objText),key:'white'});
+        o.asset='mesh:'+o.id;let key='white';
+        if(o.gltfTexture){key='gltf:'+o.id;await loadTexture(key,o.gltfTexture);}
+        api.resources.models.set(o.asset,{model:parseOBJ(o.objText),key});
       }
     }
   }
@@ -142,6 +145,18 @@ export function installWorkbench(api){
     const actors=parseRecording(JSON.parse(await f.text()),api.resources.data.presets);
     api.edit(()=>{api.project.objects.push(...actors);api.project.selected=actors[0]?.id;api.project.end=Math.max(api.project.end,...actors.flatMap(o=>o.keys.map(k=>k.frame)));});
     for(const o of actors)[o.texture]=await api.resources.skin(o.preset);bump();api.notify(actors.length+' players imported');
+  });}
+  function importSchematic(){file('.bloxdschem',async f=>{
+    const schem=readSchematic(await f.arrayBuffer()),names=await (await fetch('./block-names.json')).json();
+    const {objects,unknown}=schematicObjects(schem,names,Object.keys(api.resources.data.tileOf));
+    api.edit(()=>{api.project.objects.push(...objects);api.project.selected=objects.at(-1)?.id;});
+    api.notify(objects.length+' blocks imported'+(unknown.length?' · '+unknown.length+' unmapped block types skipped':''));
+  });}
+  function importDecodedReplay(){file('.json',async f=>{
+    const actors=decodedReplayObjects(JSON.parse(await f.text()),api.resources.data.presets,api.project.fps);
+    for(const o of actors)[o.texture]=await api.resources.skin(o.preset);
+    api.edit(()=>{api.project.objects.push(...actors);api.project.selected=actors[0].id;api.project.end=Math.max(api.project.end,...actors.flatMap(o=>o.keys.map(k=>k.frame)));});
+    api.notify(actors.length+' replay players imported');
   });}
   function settings(){
     const s=api.project.renderSettings||{};
@@ -348,7 +363,8 @@ export function installWorkbench(api){
     ['Scene settings','sliders',settings],['Add camera','camera',addCamera],['Camera view','eye',toggleCamera],
     ['Cut to camera','key',addCut],['Add point light','sun',()=>addObject('light','Point light',{pos:[1,2,1],power:3,color:[1,.8,.55]})],null,
     ['Add text','image',addText],['Import picture','upload',importPicture],['Import OBJ mesh','box',importMesh],['Import audio','film',importAudio],
-    ['Import block scene','folderOpen',importWorld],['Import recording JSON','film',importRecording]
+    ['Import block scene','folderOpen',importWorld],['Import Bloxd schematic','box',importSchematic],
+    ['Import recording JSON','film',importRecording],['Import decoded replay','film',importDecodedReplay]
   ]);
   $('addMenu').onclick=e=>api.menu(e.currentTarget,[
     ['Player','person',()=>{const o=addObject('actor','Player',{preset:'bob',scale:[PLAYER_SCALE,PLAYER_SCALE,PLAYER_SCALE]});api.resources.skin('bob').then(([key])=>{o.texture=key;bump();});}],

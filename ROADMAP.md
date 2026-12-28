@@ -2,23 +2,22 @@
 
 ## Implemented
 
-- WebGL 2 viewport, directional shadows, point lights and render settings
-- Packed Bloxd character skins, cosmetic meshes, creature rigs, held models and block textures
-- Character posing, mirrored poses, motion presets and editable animation keys
-- Multiple object selection, constrained transforms, duplication and visibility controls
-- Camera objects, camera cuts, camera preview and clean frame exports
-- Block placement and removal, first-person play and fly modes
-- Text and image planes, OBJ import, block JSON and recording JSON import
-- Project save and open, local recovery and WebM export
-- Audio import, timeline playback and WebM audio mixing
+- WebGL 2 scene editor with Bloxd rigs, skins, blocks and held models
+- Character posing, motion presets, animation actions and per-channel Bézier curves
+- Parenting, copy-location, copy-rotation and track-to constraints
+- Block shapes, material tint and transparency, point lights, sun controls, fog and filmic tone mapping
+- Camera cuts, audio tracks, PNG and WebM export, offline PNG sequences in ZIP
+- Avro Bloxd schematic import and decoded replay JSON import
+- Static glTF 2.0 interchange, GLSL viewport shaders and WGSL WebGPU shader preview
+- Local collaboration between browser tabs and Vercel static deployment
 
 ## Further work
 
-- Per-channel graph editor with editable Bézier handles
-- Native Bloxd replay and world format adapters
-- Expanded hierarchy, constraints and animation action library
-- Transparent materials, detailed block shapes and advanced lighting
-- Audio waveform display, offline rendering and image sequences
-- glTF interchange and optional collaboration
+- Version-specific raw `.bloxdreplay` decoding validated against real replay fixtures
+- Broader block-name coverage and block metadata for schematics
+- Animated glTF, multiple imported materials, GLB and external buffer support
+- WGSL rendering of the full scene and a shared remote collaboration service
+- More advanced lighting, transparency sorting and constraints
+- Larger world batching, audio waveform display and higher-resolution rendering
 
-Compatibility work should be tested against documented formats and user-provided files. The reference editor is never executed.
+Compatibility work should be tested with documented formats and user-provided files.
