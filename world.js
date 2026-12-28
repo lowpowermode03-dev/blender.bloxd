@@ -1,21 +1,35 @@
 import {Batch,box,compose,multiply,identity,modelGeometry,mobGeometry,transform,sampleClip,boneMatrices,translate,bonePivots} from './engine.js';
 export const uid=()=>globalThis.crypto?.randomUUID?.()||Math.random().toString(36).slice(2);
+export const BLOCK_SIZE=.72;
+export const PLAYER_SCALE=BLOCK_SIZE;
+// The first release used a 1.65 scale for newly created players.
+export function migrateProject(project){
+  if(project.scaleRevision===2)return project;
+  for(const o of project.objects||[]){
+    if(o.type!=='actor')continue;
+    const fix=s=>Array.isArray(s)&&s.every(v=>Math.abs(v-1.65)<.001)?[PLAYER_SCALE,PLAYER_SCALE,PLAYER_SCALE]:s;
+    o.scale=fix(o.scale);
+    for(const k of o.keys||[])k.scale=fix(k.scale);
+  }
+  project.scaleRevision=2;return project;
+}
 export function entity(type,name,pos=[0,0,0],extra={}){
   return {id:uid(),type,name,pos:[...pos],rot:[0,0,0],scale:[1,1,1],visible:true,pose:{},keys:[],...extra};
 }
 const hash=(x,z,n=0)=>{const v=Math.sin(x*127.1+z*311.7+n*74.7)*43758.5453;return v-Math.floor(v);};
 export function initialProject(){
-  const hero=entity('actor','Bob · Explorer',[0,0,.15],{preset:'bob',scale:[1.65,1.65,1.65],pose:{2:[0,-12,0],3:[-12,0,16],5:[8,0,-16]}});
+  const hero=entity('actor','Bob · Explorer',[0,0,.15],{preset:'bob',scale:[PLAYER_SCALE,PLAYER_SCALE,PLAYER_SCALE],pose:{2:[0,-12,0],3:[-12,0,16],5:[8,0,-16]}});
   const objects=[
     hero,entity('terrain','Floating island'),entity('tree','Pine grove',[-2.25,0,-1.35]),
     entity('tree','Satellite pine',[2.15,0,-1.65],{scale:[.76,.76,.76]}),
     entity('lights','Lantern posts'),entity('flowers','Wildflowers')
   ];
-  return {version:1,name:'Aurora Outpost',fps:24,end:120,frame:1,selected:hero.id,objects};
+  return {version:1,scaleRevision:2,name:'Aurora Outpost',fps:24,end:120,frame:1,selected:hero.id,objects};
 }
 export function evaluate(obj,frame){
   if(!obj.keys?.length)return obj;
   const keys=[...obj.keys].sort((a,b)=>a.frame-b.frame);
+  const exact=keys.find(k=>k.frame===frame);if(exact)return {...obj,...exact};
   let a=keys[0],b=keys.at(-1);
   if(frame<=a.frame)return {...obj,...a};
   if(frame>=b.frame)return {...obj,...b};
@@ -25,10 +39,19 @@ export function evaluate(obj,frame){
   for(const k of new Set([...Object.keys(a.pose||{}),...Object.keys(b.pose||{})])){
     pose[k]=blend(a.pose?.[k]||[0,0,0],b.pose?.[k]||[0,0,0]);
   }
-  return {...obj,pos:blend(a.pos,b.pos),rot:blend(a.rot,b.rot),scale:blend(a.scale,b.scale),pose};
+  const extra={};
+  for(const k of ['power','fov']){
+    const x=a[k]??obj[k],y=b[k]??obj[k];
+    if(Number.isFinite(x)&&Number.isFinite(y))extra[k]=x+(y-x)*t;
+  }
+  const ac=a.color||obj.color,bc=b.color||obj.color;
+  if(Array.isArray(ac)&&Array.isArray(bc))extra.color=blend(ac,bc);
+  for(const k of ['visible','tile'])if(a[k]!==undefined)extra[k]=a[k];
+  return {...obj,pos:blend(a.pos,b.pos),rot:blend(a.rot,b.rot),scale:blend(a.scale,b.scale),pose,...extra};
 }
 export function insertKey(obj,frame,value=obj){
   const key={frame,pos:[...value.pos],rot:[...value.rot],scale:[...value.scale],pose:JSON.parse(JSON.stringify(value.pose||{}))};
+  for(const field of ['power','fov','color','visible','tile'])if(value[field]!==undefined)key[field]=structuredClone(value[field]);
   obj.keys=(obj.keys||[]).filter(k=>k.frame!==frame);obj.keys.push(key);obj.keys.sort((a,b)=>a.frame-b.frame);
 }
 export function applyClip(obj,clip,start,end){
@@ -40,7 +63,7 @@ export function applyClip(obj,clip,start,end){
   }
   if(obj.keys.at(-1).frame!==end)insertKey(obj,end,{...obj,pose:sampleClip(clip,(end-start)/24)});
 }
-export function buildWorld(project,resources,showGrid=true){
+export function buildWorld(project,resources,showGrid=true,helpers=true){
   const batch=new Batch(),bounds=new Map(),tile=n=>resources.blockTile(n);
   const grass=[tile('grass_block_side'),tile('grass_block_side'),tile('grass_block_side'),tile('grass_block_side'),tile('grass_top'),tile('dirt')];
   const stone=tile('stone'),dirt=tile('dirt'),log=tile('log_pine'),leaf=tile('leaves_pine')||tile('grass_top'),glow=tile('glowstone');
@@ -75,7 +98,7 @@ export function buildWorld(project,resources,showGrid=true){
         let surface=grass;
         if(z>=1&&Math.abs(x)<=1&&hash(x,z,4)>.16)surface=tile(hash(x,z,5)>.5?'stonebrick':'stonebrick_mossy');
         if(x>=-4&&x<=-3&&z>=1&&z<=2)surface=tile('Water');
-        cube(m,[x*s,-s/2,z*s],[s,s,s],surface,tint);
+        if(!(project.removedCells||[]).includes(x+','+z))cube(m,[x*s,-s/2,z*s],[s,s,s],surface,tint);
         const depth=Math.max(1,Math.round((1-r)*2+hash(x,z,2)*1.5));
         for(let y=1;y<=depth;y++){
           if((y+1)*s>2.12)break;
@@ -108,6 +131,28 @@ export function buildWorld(project,resources,showGrid=true){
         cube(m,[x,.14,z],[.065,.28,.065],tile('grass_top'));
         cube(m,[x,.30,z],[.20,.14,.20],i%2?flower:yellow);
       }
+    } else if(obj.type==='camera' || obj.type==='light'){
+      if(helpers){
+        const color=obj.type==='camera'?[.29,.55,.8]:[1,.72,.28];
+        const bar=(p,s)=>box(batch,multiply(m,compose(p,[0,0,0],s)),'white',0,color);
+        if(obj.type==='camera'){
+          bar([0,0,0],[.42,.28,.3]);bar([0,0,-.24],[.24,.19,.2]);
+          for(const x of [-.34,.34])for(const y of [-.23,.23]){
+            bar([x,y,-.5],[.035,.035,.4]);
+          }
+        }else{
+          bar([0,0,0],[.22,.22,.22]);
+          for(let i=0;i<3;i++){const s=[.035,.035,.035];s[i]=.62;bar([0,0,0],s);}
+        }
+      }
+    } else if(obj.type==='mesh'){
+      const res=resources.models.get(obj.asset);
+      if(res)modelGeometry(batch,res.model,m,res.key);
+    } else if(obj.type==='text'||obj.type==='picture'){
+      const key=obj.surfaceKey||'white',w=obj.width||1.5,h=obj.height||.6;
+      const p=[[-w/2,0,0],[w/2,0,0],[w/2,h,0],[-w/2,h,0]].map(v=>transform(m,v).slice(0,3));
+      batch.triangle(key,[p[0],p[1],p[2]],[[0,1],[1,1],[1,0]]);
+      batch.triangle(key,[p[0],p[2],p[3]],[[0,1],[1,0],[0,0]]);
     } else if(obj.type==='actor'){
       modelGeometry(batch,resources.rig,m,obj.texture||'white',value.pose);
       // Optional rigid cosmetic meshes use the same skeleton and skin atlas.
@@ -123,7 +168,7 @@ export function buildWorld(project,resources,showGrid=true){
     } else if(obj.type==='mob'||obj.type==='item'){
       const res=resources.models.get(obj.asset);
       if(res){
-        const {lo,hi,model,key}=res, size=Math.max(...hi.map((v,i)=>v-lo[i]))||1, factor=(obj.parentActor?.length ? .65 : obj.type==='mob'?2:1.1)/size;
+        const {lo,hi,model,key}=res, size=Math.max(...hi.map((v,i)=>v-lo[i]))||1, factor=obj.type==='mob'?BLOCK_SIZE:(obj.parentActor?.length ? .65 : .72)/size;
         const center=[(lo[0]+hi[0])/2,lo[1],(lo[2]+hi[2])/2];
         const local=multiply(m,multiply(compose([0,0,0],[0,0,0],[factor,factor,factor]),compose(center.map(v=>-v),[0,0,0],[1,1,1])));
         if(model.nodes)mobGeometry(batch,model,local,key,value.pose);else modelGeometry(batch,model,local,key);

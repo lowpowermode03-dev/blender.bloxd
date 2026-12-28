@@ -167,21 +167,28 @@ const fragment=`#version 300 es
 precision highp float;
 in vec3 N; in vec2 U; in vec3 C; in vec3 P; in vec4 L;
 uniform sampler2D tex; uniform sampler2D shadowTex; uniform bool lit; uniform vec3 eye;
+uniform vec3 sunDirection; uniform vec3 ambientColor; uniform float sunPower; uniform float exposure;
+uniform int pointCount; uniform int shadowQuality; uniform vec3 pointPosition[4]; uniform vec3 pointColor[4]; uniform float pointPower[4];
 out vec4 outColor;
 void main(){
  vec4 texel=texture(tex,U); if(texel.a<.15)discard;
  vec3 n=normalize(N); if(!gl_FrontFacing)n=-n;
- vec3 sun=normalize(vec3(-.55,1.,.7)); float diffuse=max(dot(n,sun),0.);
+ vec3 sun=normalize(sunDirection); float diffuse=max(dot(n,sun),0.);
  vec3 q=L.xyz/L.w*.5+.5; float shadow=0.;
- if(lit && q.x>0. && q.x<1. && q.y>0. && q.y<1. && q.z<1.){
+ if(lit && shadowQuality>0 && q.x>0. && q.x<1. && q.y>0. && q.y<1. && q.z<1.){
    float bias=max(.00065,.0025*(1.-diffuse)); vec2 stepSize=1./vec2(textureSize(shadowTex,0));
-   for(int x=-1;x<=1;x++)for(int y=-1;y<=1;y++){
+   for(int x=-2;x<=2;x++)for(int y=-2;y<=2;y++){
+     if(shadowQuality==1 && (abs(x)>1 || abs(y)>1))continue;
      float d=texture(shadowTex,q.xy+vec2(float(x),float(y))*stepSize).r;
      shadow+=q.z-bias>d?1.:0.;
-   } shadow/=9.;
+   } shadow/=shadowQuality==1?9.:25.;
  }
- vec3 light=lit ? vec3(.47,.53,.66)+vec3(.73,.65,.51)*diffuse*(1.-shadow*.78) : vec3(.85);
- vec3 col=pow(max(texel.rgb*C,vec3(0.)),vec3(2.2))*light;
+ vec3 light=lit ? ambientColor+vec3(.73,.65,.51)*sunPower*diffuse*(1.-shadow*.78) : vec3(.85);
+ if(lit)for(int i=0;i<4;i++){if(i>=pointCount)break;
+   vec3 delta=pointPosition[i]-P;float dist=length(delta);
+   light+=pointColor[i]*pointPower[i]*max(dot(n,normalize(delta)),0.)/(1.+dist*dist*2.);
+ }
+ vec3 col=pow(max(texel.rgb*C,vec3(0.)),vec3(2.2))*light*exposure;
  col=pow(max(col,vec3(0.)),vec3(1./2.2));outColor=vec4(col,texel.a);
 }`;
 const depthVert=`#version 300 es
@@ -214,16 +221,30 @@ export class Renderer {
     else gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([255,255,255,255]));
     for(const [p,v] of [[gl.TEXTURE_MIN_FILTER,gl.NEAREST],[gl.TEXTURE_MAG_FILTER,gl.NEAREST],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]])gl.texParameteri(gl.TEXTURE_2D,p,v);
   }
-  render(batch,vp,eye,lit=true){
+  render(batch,vp,eye,lit=true,settings={}){
     const gl=this.gl, loc=(p,n)=>gl.getUniformLocation(p,n), matrix=(p,n,m)=>gl.uniformMatrix4fv(loc(p,n),false,new Float32Array(m));
     const draw=()=>{for(const [key,verts] of batch.groups){gl.bindBuffer(gl.ARRAY_BUFFER,this.buffer);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(verts),gl.DYNAMIC_DRAW);gl.drawArrays(gl.TRIANGLES,0,verts.length/11);}};
     gl.bindVertexArray(this.vao);gl.enable(gl.DEPTH_TEST);gl.disable(gl.CULL_FACE);
-    if(lit){
+    const sun=settings.sunDirection||[-.55,1,.7],shadows=lit&&settings.quality!=='Low';
+    this.lightVP=multiply(ortho(-10,10,-10,10,.1,45),lookAt(mul(norm(sun),24),[0,0,0]));
+    if(shadows){
       gl.bindFramebuffer(gl.FRAMEBUFFER,this.fb);gl.viewport(0,0,2048,2048);gl.clear(gl.DEPTH_BUFFER_BIT);
       gl.useProgram(this.depthProgram);matrix(this.depthProgram,'vp',this.lightVP);draw();
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,this.canvas.width,this.canvas.height);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
     const p=this.program;gl.useProgram(p);matrix(p,'vp',vp);matrix(p,'lightVP',this.lightVP);gl.uniform3fv(loc(p,'eye'),eye);gl.uniform1i(loc(p,'lit'),lit?1:0);
+    gl.uniform1i(loc(p,'shadowQuality'),shadows?(settings.quality==='Ultra'?2:1):0);
+    gl.uniform3fv(loc(p,'sunDirection'),sun);
+    gl.uniform3fv(loc(p,'ambientColor'),settings.ambient||[.47,.53,.66]);
+    gl.uniform1f(loc(p,'sunPower'),settings.sunPower??1);
+    gl.uniform1f(loc(p,'exposure'),settings.exposure??1);
+    const lights=(settings.lights||[]).slice(0,4);
+    gl.uniform1i(loc(p,'pointCount'),lights.length);
+    lights.forEach((l,i)=>{
+      gl.uniform3fv(loc(p,'pointPosition['+i+']'),l.pos);
+      gl.uniform3fv(loc(p,'pointColor['+i+']'),l.color||[1,1,1]);
+      gl.uniform1f(loc(p,'pointPower['+i+']'),l.power??2);
+    });
     gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,this.shadow);gl.uniform1i(loc(p,'shadowTex'),1);gl.uniform1i(loc(p,'tex'),0);
     for(const [key,verts] of batch.groups){
       gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,this.textures.get(key)||this.textures.get('white'));

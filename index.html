@@ -6,16 +6,18 @@
   <meta name="theme-color" content="#171923">
   <title>blender.bloxd — Voxel Studio</title>
   <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./workbench.css">
 </head>
 <body>
   <header class="app-header">
-    <div class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 40 40"><path d="M20 3 36 12 36 28 20 37 4 28 4 12Z" fill="#8d70ff"/><path d="m4 12 16 9 16-9-16-9z" fill="#bdaaff"/><path d="M20 21v16l16-9V12z" fill="#6745d7"/><path d="m11 8 16 9v7l-7 4v-7L4 12z" fill="#e2d9ff" opacity=".8"/></svg></span><strong>blender<span>.bloxd</span></strong><span class="edition">STUDIO</span></div>
+    <div class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 40 40"><path d="M20 3 36 12 36 28 20 37 4 28 4 12Z" fill="#c77e3e"/><path d="m4 12 16 9 16-9-16-9z" fill="#edb174"/><path d="M20 21v16l16-9V12z" fill="#a65d2a"/><path d="m11 8 16 9v7l-7 4v-7L4 12z" fill="#f3c58f" opacity=".8"/></svg></span><strong>blender<span>.bloxd</span></strong></div>
     <div class="header-divider"></div>
     <div class="project-name"><span class="icon" data-icon="folder"></span><input id="projectName" aria-label="Project name" value="Aurora Outpost" maxlength="60"><span class="save-dot" id="saveDot" title="Local recovery saved"></span></div>
     <div class="header-actions">
       <button class="icon-button" id="undo" title="Undo (Ctrl+Z)" data-icon="undo"></button>
       <button class="icon-button" id="redo" title="Redo (Ctrl+Shift+Z)" data-icon="redo"></button>
       <button class="button secondary compact-toggle" id="libraryToggle"><span class="icon" data-icon="layers"></span> Assets</button>
+      <button class="button secondary" id="sceneMenu"><span class="icon" data-icon="sliders"></span> Scene</button>
       <span class="header-divider"></span>
       <button class="button secondary" id="projectMenu"><span class="icon" data-icon="folder"></span> Project <span class="icon small" data-icon="chevron"></span></button>
       <button class="button primary" id="exportMenu"><span class="icon" data-icon="download"></span> Export</button>
@@ -30,11 +32,13 @@
       <span class="rail-line"></span>
       <button class="rail-button" data-tool="block" title="Place blocks (B)" data-icon="box"></button>
       <button class="rail-button" data-tool="pose" title="Pose character (P)" data-icon="person"></button>
+      <span class="rail-line"></span>
+      <button class="rail-button" id="playMode" title="Play mode (Shift+P)" data-icon="play"></button>
       <span class="rail-spacer"></span>
       <button class="rail-button" id="helpButton" title="Keyboard shortcuts" data-icon="help"></button>
     </nav>
     <aside class="library-panel">
-      <div class="panel-heading"><div><div class="eyebrow">CONTENT</div><h2>Asset library</h2></div><span class="icon muted" data-icon="layers"></span></div>
+      <div class="panel-heading"><h2>Asset library</h2><span class="icon muted" data-icon="layers"></span></div>
       <div class="library-tabs" id="libraryTabs">
         <button class="active" data-category="Actors">Actors</button><button data-category="Blocks">Blocks</button><button data-category="Props">Props</button>
       </div>
@@ -75,17 +79,18 @@
             <button class="icon-button" id="lastFrame" title="Last frame" data-icon="last"></button>
           </div>
           <div class="frame-controls"><label>Frame <input id="frameInput" type="number" min="1" max="240" value="1"></label><span class="fps">24 fps</span></div>
+          <button class="icon-button" id="timelineMenu" title="Timeline settings and keyframes" data-icon="sliders"></button>
         </div>
         <div class="timeline-body"><div class="track-labels" id="trackLabels"></div><div class="timeline-scroll" id="timelineScroll"><canvas id="timelineCanvas"></canvas></div></div>
       </section>
     </main>
     <aside class="inspector-panel">
       <section class="outliner">
-        <div class="side-heading"><div><div class="eyebrow">HIERARCHY</div><h2>Scene outliner</h2></div><button class="icon-button" id="addMenu" title="Add object" data-icon="plus"></button></div>
+        <div class="side-heading"><h2>Outliner</h2><button class="icon-button" id="addMenu" title="Add object" data-icon="plus"></button></div>
         <div class="outliner-list" id="outlinerList"></div>
       </section>
       <section class="properties">
-        <div class="side-heading"><div><div class="eyebrow">DETAILS</div><h2>Inspector</h2></div><span class="icon muted" data-icon="sliders"></span></div>
+        <div class="side-heading"><h2>Properties</h2><span class="icon muted" data-icon="sliders"></span></div>
         <div id="inspectorContent"></div>
       </section>
     </aside>

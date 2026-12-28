@@ -1,13 +1,15 @@
 import {AssetStore,Renderer,lookAt,perspective,multiply,project,sub,add,mul,norm,cross,rad,sampleClip} from './engine.js';
 import {Resources,boneNames,titleCase} from './resources.js';
-import {entity,initialProject,evaluate,insertKey,applyClip,buildWorld} from './world.js';
+import {entity,initialProject,evaluate,insertKey,applyClip,buildWorld,migrateProject,BLOCK_SIZE,PLAYER_SCALE} from './world.js';
+import {mirrorPose,rigBounds,rayBox,setAtFrame,cameraRotation,cameraView,shotAt,snapBlock,parseSceneImport,parseRecording,moveSelection} from './editor-tools.js';
+import {installWorkbench} from './workbench.js';
 import {icon,hydrate} from './icons.js';
 const $=id=>document.getElementById(id), esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const canvas=$('scene'),overlay=$('overlay'),viewport=$('viewport'),ctx=overlay.getContext('2d');
 hydrate();
 let projectData=initialProject(),renderer,resources,store,world,dirty=true,grid=true,lit=true,tool='select',category='Actors',bone=2;
-let playing=false,recording=false,lastTime=0,accum=0,undoStack=[],redoStack=[],saveTimer,toastTimer,drag=null,handles=[],vp,eye,viewW=1,viewH=1;
-const camera={yaw:.55,pitch:.34,distance:11.5,target:[0,.45,0],mode:'Perspective'};
+let playing=false,recording=false,lastTime=0,accum=0,undoStack=[],redoStack=[],saveTimer,toastTimer,drag=null,handles=[],vp,eye,viewW=1,viewH=1,workbench,viewTarget=[0,0,0],viewFov=42;
+const camera={yaw:.55,pitch:.34,distance:9.6,target:[0,-.05,0],mode:'Perspective'};
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
 function notify(s){$('toast').textContent=s;$('toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,2300);}
 function selected(){return projectData.objects.find(o=>o.id===projectData.selected);}
@@ -25,11 +27,12 @@ async function hydrateProject(){
     if(obj.asset&&(obj.type==='mob'||obj.type==='item'))await resources.model(obj.asset);
   }
   if(!selected())projectData.selected=projectData.objects[0]?.id;
-  dirty=true;refreshUI();
+  workbench?.sync(projectData.selected);
+  await workbench?.loadSurfaces();dirty=true;refreshUI();
 }
 async function restore(text){
   const p=JSON.parse(text);if(p.version!==1||!Array.isArray(p.objects))throw Error('Unsupported project format');
-  playing=false;projectData=p;await hydrateProject();saveLocal();
+  playing=false;projectData=migrateProject(p);await hydrateProject();saveLocal();
 }
 async function historyStep(redo){
   const from=redo?redoStack:undoStack,to=redo?undoStack:redoStack;if(!from.length)return;
@@ -117,6 +120,7 @@ function refreshInspector(){
   $('keyButton').onclick=()=>edit(()=>insertKey(o,projectData.frame,current()));
   $('deleteKey').onclick=()=>edit(()=>o.keys=o.keys.filter(k=>k.frame!==projectData.frame));
   $('duplicate').onclick=duplicate; $('deleteObject').onclick=removeObject;
+  workbench?.inspector(o,v);
 }
 function duplicate(){const o=selected();if(!o)return;edit(()=>{
   const copy=structuredClone(o);copy.id=crypto.randomUUID();copy.name+=' copy';copy.pos[0]+=.8;copy.keys=[];projectData.objects.push(copy);projectData.selected=copy.id;
@@ -130,7 +134,7 @@ function refreshOutliner(){
   el.querySelectorAll('[data-select]').forEach(b=>b.onclick=()=>select(b.dataset.select));
   el.querySelectorAll('[data-visible]').forEach(b=>b.onclick=()=>edit(()=>{const o=projectData.objects.find(x=>x.id===b.dataset.visible);o.visible=!o.visible;}));
 }
-function select(id){projectData.selected=id;refreshUI();saveLocal();}
+function select(id){projectData.selected=id;workbench?.sync(id);refreshUI();saveLocal();}
 function refreshUI(){
   $('projectName').value=projectData.name;refreshOutliner();refreshInspector();refreshTimeline();historyButtons();
   $('sceneStats').textContent=projectData.objects.length+' objects';
@@ -190,7 +194,7 @@ async function renderLibrary(){
 }
 async function addAsset(e){
   const o=entity(e.kind,e.name,[0,0,0]);
-  if(e.kind==='actor'){o.preset=e.id;[o.texture]=await resources.skin(e.id);o.scale=[1.65,1.65,1.65];}
+  if(e.kind==='actor'){o.preset=e.id;[o.texture]=await resources.skin(e.id);o.scale=[PLAYER_SCALE,PLAYER_SCALE,PLAYER_SCALE];}
   else if(e.kind==='block'){o.tile=e.id;window.lastTile=e.id;}
   else{o.asset=e.id;await resources.model(e.id);}
   const count=projectData.objects.filter(x=>x.type===o.type).length;
@@ -205,17 +209,19 @@ function resize(){
 }
 function cameraMatrices(){
   const {yaw,pitch,distance:d,target:t}=camera;
-  eye=add(t,[Math.sin(yaw)*Math.cos(pitch)*d,Math.sin(pitch)*d,Math.cos(yaw)*Math.cos(pitch)*d]);
-  vp=multiply(perspective(42,viewW/viewH,.05,150),lookAt(eye,t));
+  const view=workbench?.view();
+  eye=view?.eye||add(t,[Math.sin(yaw)*Math.cos(pitch)*d,Math.sin(pitch)*d,Math.cos(yaw)*Math.cos(pitch)*d]);
+  viewTarget=view?.target||t;viewFov=view?.fov||42;
+  vp=multiply(perspective(viewFov,viewW/viewH,.05,150),lookAt(eye,viewTarget));
 }
 function screen(p){return project(vp,p,viewW,viewH);}
 const corners=({lo,hi})=>Array.from({length:8},(_,i)=>[i&1?hi[0]:lo[0],i&2?hi[1]:lo[1],i&4?hi[2]:lo[2]]);
 function drawOverlay(){
   ctx.clearRect(0,0,viewW,viewH);handles=[];
   const o=selected(),bound=world?.bounds.get(o?.id);
-  if(bound&&o.visible){
+  if(bound&&o.visible&&!workbench?.view()){
     const points=corners(bound).map(screen);
-    ctx.strokeStyle='rgba(190,158,255,.83)';ctx.lineWidth=1.2;
+    ctx.strokeStyle='rgba(236,171,107,.9)';ctx.lineWidth=1.2;
     for(let i=0;i<8;i++)for(const bit of [1,2,4]){
       if(i&bit)continue;const a=points[i],b=points[i|bit];if(!a||!b)continue;
       ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(a[0]+(b[0]-a[0])*.13,a[1]+(b[1]-a[1])*.13);
@@ -234,7 +240,8 @@ function drawOverlay(){
       }
     }
   }
-  const right=norm(cross([0,1,0],sub(eye,camera.target))),up=norm(cross(norm(sub(eye,camera.target)),right));
+  workbench?.overlay(ctx,screen);
+  const right=norm(cross([0,1,0],sub(eye,viewTarget))),up=norm(cross(norm(sub(eye,viewTarget)),right));
   const axes=[[1,0,0],[0,1,0],[0,0,1]],colors=['#f08a91','#79d7a4','#84aaff'];
   const lines=axes.map((a,i)=>({x:36+23*a.reduce((s,v,k)=>s+v*right[k],0),y:36-23*a.reduce((s,v,k)=>s+v*up[k],0),c:colors[i],label:'XYZ'[i]}));
   $('axisWidget').innerHTML=`<svg viewBox="0 0 72 72"><circle cx="36" cy="36" r="29" fill="#252737" fill-opacity=".65" stroke="#55566a"/>${lines.map(a=>`<path d="M36 36L${a.x} ${a.y}" stroke="${a.c}" stroke-width="2"/><circle cx="${a.x}" cy="${a.y}" r="8" fill="${a.c}"/><text x="${a.x}" y="${a.y+3.5}" font-size="10" font-weight="700" text-anchor="middle" fill="#222536">${a.label}</text>`).join('')}</svg>`;
@@ -242,46 +249,67 @@ function drawOverlay(){
 let tracks=[];
 function refreshTimeline(){
   $('frameInput').value=projectData.frame;$('frameInput').max=projectData.end;
-  const sel=selected();tracks=[...(sel?[sel]:[]),...projectData.objects.filter(o=>o.id!==sel?.id&&o.keys.length)].slice(0,5);
+  const sel=selected();tracks=[...(sel?[sel]:[]),...projectData.objects.filter(o=>o.id!==sel?.id&&o.keys.length)];
   $('trackLabels').innerHTML=tracks.map((o,i)=>`<div class="track-label ${i===0?'selected':''}" title="${esc(o.name)}">${i===0?'◆':'◇'} &nbsp;${esc(o.name)}</div>`).join('');
   drawTimeline();
 }
 function drawTimeline(){
-  const c=$('timelineCanvas'),r=c.getBoundingClientRect(),dpr=Math.min(devicePixelRatio||1,2);
+  const c=$('timelineCanvas'),pane=c.parentElement;
+  c.style.height=Math.max(pane.clientHeight,26+tracks.length*25)+'px';
+  const r=c.getBoundingClientRect(),dpr=Math.min(devicePixelRatio||1,2);
   if(!r.width||!r.height)return;
   c.width=Math.round(r.width*dpr);c.height=Math.round(r.height*dpr);
-  const g=c.getContext('2d');g.scale(dpr,dpr);const w=r.width,h=r.height,px=f=>12+(f-1)/(projectData.end-1)*(w-24);
-  g.fillStyle='#191b25';g.fillRect(0,0,w,26);
+  const g=c.getContext('2d');g.scale(dpr,dpr);const w=r.width,h=r.height,[start,end]=workbench?.range()||[1,projectData.end],px=f=>12+(f-start)/Math.max(1,end-start)*(w-24);
+  g.fillStyle='#242629';g.fillRect(0,0,w,26);
   const step=w<360?20:10;
-  for(let f=1;f<=projectData.end;f+=step){
+  for(let f=Math.max(1,Math.floor(start/step)*step);f<=end;f+=step){
+    if(f<start)continue;
     const x=px(f);g.strokeStyle='#343642';g.beginPath();g.moveTo(x,23);g.lineTo(x,h);g.stroke();
     g.font='10px Segoe UI';g.fillStyle='#969bad';g.fillText(String(f),x-4,15);
   }
   tracks.forEach((o,i)=>{
-    const y=26+i*25;g.fillStyle=i===0?'#30283f':'#20222d';g.fillRect(0,y,w,24);
+    const y=26+i*25;g.fillStyle=i===0?'#41352b':'#292b2e';g.fillRect(0,y,w,24);
+    if(o.type==='sound'){
+      const x=px(o.startFrame||1),right=px((o.startFrame||1)+(o.duration||1)*projectData.fps);
+      g.fillStyle='#527563';g.fillRect(Math.max(0,x),y+3,Math.max(0,Math.min(w,right)-Math.max(0,x)),18);
+    }
     g.strokeStyle='#343541';g.beginPath();g.moveTo(0,y+24.5);g.lineTo(w,y+24.5);g.stroke();
     for(const k of o.keys){
-      const x=px(k.frame),cy=y+12;g.fillStyle=k.frame===projectData.frame?'#e6d6ff':'#a98aff';g.beginPath();g.moveTo(x,cy-5);g.lineTo(x+5,cy);g.lineTo(x,cy+5);g.lineTo(x-5,cy);g.closePath();g.fill();
+      const x=px(k.frame),cy=y+12;g.fillStyle=workbench?.isKeySelected(k)?'#ffdf9d':k.frame===projectData.frame?'#f0c698':'#c58c54';g.beginPath();g.moveTo(x,cy-5);g.lineTo(x+5,cy);g.lineTo(x,cy+5);g.lineTo(x-5,cy);g.closePath();g.fill();
     }
   });
-  const x=px(projectData.frame);g.strokeStyle='#c0a6ff';g.lineWidth=1.5;g.beginPath();g.moveTo(x,0);g.lineTo(x,h);g.stroke();
-  g.fillStyle='#a285ff';g.beginPath();g.moveTo(x-6,0);g.lineTo(x+6,0);g.lineTo(x+6,13);g.lineTo(x,19);g.lineTo(x-6,13);g.closePath();g.fill();
+  const x=px(projectData.frame);g.strokeStyle='#e2a66d';g.lineWidth=1.5;g.beginPath();g.moveTo(x,0);g.lineTo(x,h);g.stroke();
+  g.fillStyle='#d99b5e';g.beginPath();g.moveTo(x-6,0);g.lineTo(x+6,0);g.lineTo(x+6,13);g.lineTo(x,19);g.lineTo(x-6,13);g.closePath();g.fill();
 }
 let timeDrag=null;
-function timelineFrame(e){const r=$('timelineCanvas').getBoundingClientRect();return clamp(Math.round(1+(e.clientX-r.left-12)/(r.width-24)*(projectData.end-1)),1,projectData.end);}
+function timelineFrame(e){const r=$('timelineCanvas').getBoundingClientRect(),[a,b]=workbench?.range()||[1,projectData.end];return clamp(Math.round(a+(e.clientX-r.left-12)/(r.width-24)*(b-a)),1,projectData.end);}
 $('timelineCanvas').onpointerdown=e=>{
   const r=e.currentTarget.getBoundingClientRect(),row=Math.floor((e.clientY-r.top-26)/25),f=timelineFrame(e),o=tracks[row];
-  const key=o?.keys.find(k=>Math.abs(k.frame-f)<=(projectData.end/(r.width-24))*5);
-  if(key){remember();timeDrag={key,obj:o};e.currentTarget.setPointerCapture(e.pointerId);select(o.id);}
+  const [a,b]=workbench?.range()||[1,projectData.end];
+  const key=o?.keys.find(k=>Math.abs(k.frame-f)<=((b-a)/(r.width-24))*5);
+  if(key){remember();e.currentTarget.setPointerCapture(e.pointerId);select(o.id);workbench?.selectKey(key,e.shiftKey);
+    const entries=workbench?.keyEntries()||[];timeDrag={key,origin:key.frame,entries:(entries.some(e=>e.key===key)?entries:[{obj:o,key}]).map(e=>({...e,frame:e.key.frame}))};
+    projectData.frame=key.frame;dirty=true;drawTimeline();}
   else changeFrame(f);
 };
-$('timelineCanvas').onpointermove=e=>{if(timeDrag){timeDrag.key.frame=timelineFrame(e);projectData.frame=timeDrag.key.frame;drawTimeline();dirty=true;}};
-$('timelineCanvas').onpointerup=()=>{if(timeDrag){timeDrag.obj.keys.sort((a,b)=>a.frame-b.frame);const seen=new Set();timeDrag.obj.keys=timeDrag.obj.keys.filter(k=>!seen.has(k.frame)&&seen.add(k.frame));timeDrag=null;invalidate();refreshUI();}};
+$('timelineCanvas').onpointermove=e=>{if(timeDrag){
+  const min=Math.min(...timeDrag.entries.map(e=>e.frame)),max=Math.max(...timeDrag.entries.map(e=>e.frame));
+  const delta=clamp(timelineFrame(e)-timeDrag.origin,1-min,projectData.end-max);
+  for(const item of timeDrag.entries)item.key.frame=item.frame+delta;
+  projectData.frame=timeDrag.key.frame;drawTimeline();dirty=true;
+}};
+$('timelineCanvas').onpointerup=()=>{if(timeDrag){
+  for(const obj of new Set(timeDrag.entries.map(e=>e.obj))){
+    const moving=new Set(timeDrag.entries.filter(e=>e.obj===obj).map(e=>e.key)),frames=new Set([...moving].map(k=>k.frame));
+    obj.keys=obj.keys.filter(k=>moving.has(k)||!frames.has(k.frame)).sort((a,b)=>a.frame-b.frame);
+  }
+  timeDrag=null;invalidate();refreshUI();
+}};
 function togglePlay(){
   playing=!playing;lastTime=0;accum=0;$('play').innerHTML=icon(playing?'pause':'play');if(playing&&projectData.frame>=projectData.end)projectData.frame=1;
 }
 function rayAt(x,y){
-  const forward=norm(sub(camera.target,eye)),right=norm(cross(forward,[0,1,0])),up=norm(cross(right,forward)),t=Math.tan(rad(42)/2);
+  const forward=norm(sub(viewTarget,eye)),right=norm(cross(forward,[0,1,0])),up=norm(cross(right,forward)),t=Math.tan(rad(viewFov)/2);
   return norm(add(forward,add(mul(right,(x/viewW*2-1)*t*viewW/viewH),mul(up,(1-y/viewH*2)*t))));
 }
 function intersect(ray,b){
@@ -373,26 +401,37 @@ async function loadCustomSkin(o){
 function exportCanvas(){
   const out=document.createElement('canvas');out.width=canvas.width;out.height=canvas.height;
   const g=out.getContext('2d'),grad=g.createRadialGradient(out.width*.48,out.height*.38,0,out.width*.48,out.height*.38,out.width*.75);
-  grad.addColorStop(0,'#50536e');grad.addColorStop(.5,'#383b53');grad.addColorStop(1,'#222535');g.fillStyle=grad;g.fillRect(0,0,out.width,out.height);g.drawImage(canvas,0,0);return out;
+  grad.addColorStop(0,'#51555b');grad.addColorStop(.58,projectData.renderSettings?.background||'#34383e');grad.addColorStop(1,'#292c30');g.fillStyle=grad;g.fillRect(0,0,out.width,out.height);g.drawImage(canvas,0,0);return out;
 }
-function exportFrame(){exportCanvas().toBlob(b=>{if(b)download(b,filename()+'_f'+projectData.frame+'.png');},'image/png');}
+function renderCleanFrame(){
+  const shot=shotAt(projectData,projectData.frame)||projectData.objects.find(o=>o.type==='camera'&&o.visible);
+  const view=shot?cameraView(shot,projectData.frame):null;
+  if(view)renderer.render(buildWorld(projectData,resources,false,false).batch,multiply(perspective(view.fov,viewW/viewH,.05,150),lookAt(view.eye,view.target)),view.eye,lit,workbench?.lighting());
+  else{
+    cameraMatrices();renderer.render(buildWorld(projectData,resources,false,false).batch,vp,eye,lit,workbench?.lighting());
+  }
+  const out=exportCanvas();dirty=true;lastRender='';return out;
+}
+function exportFrame(){renderCleanFrame().toBlob(b=>{if(b)download(b,filename()+'_f'+projectData.frame+'.png');},'image/png');}
 async function exportVideo(){
   if(recording)return;
   if(!window.MediaRecorder||!HTMLCanvasElement.prototype.captureStream){notify('WebM recording is unavailable in this browser');return;}
-  const out=exportCanvas(),g=out.getContext('2d'),stream=out.captureStream(projectData.fps);
+  const out=renderCleanFrame(),g=out.getContext('2d'),stream=out.captureStream(projectData.fps);
   const mime=['video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'].find(t=>MediaRecorder.isTypeSupported(t));
   if(!mime){notify('WebM recording is unavailable in this browser');return;}
+  let audio;
+  try{audio=await workbench?.exportAudio();}catch(e){notify(e.message);return;}
+  if(audio)for(const track of audio.stream.getAudioTracks())stream.addTrack(track);
   const recorder=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:8000000}),chunks=[],old=projectData.frame;
   recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data);};
-  recorder.onstop=()=>{recording=false;playing=false;stream.getTracks().forEach(t=>t.stop());download(new Blob(chunks,{type:'video/webm'}),filename()+'.webm');changeFrame(old);$('play').innerHTML=icon('play');notify('Video exported');};
-  recording=true;playing=false;projectData.frame=1;dirty=true;recorder.start();
+  recorder.onstop=()=>{recording=false;playing=false;audio?.close();stream.getTracks().forEach(t=>t.stop());download(new Blob(chunks,{type:'video/webm'}),filename()+'.webm');changeFrame(old);$('play').innerHTML=icon('play');notify('Video exported');};
+  recording=true;playing=false;projectData.frame=1;dirty=true;recorder.start();audio?.start();
   const start=performance.now(),duration=projectData.end/projectData.fps*1000;
   notify('Recording animation…');
   function tick(now){
     if(!recording)return;
     projectData.frame=clamp(Math.floor((now-start)*projectData.fps/1000)+1,1,projectData.end);dirty=true;
-    cameraMatrices();world=buildWorld(projectData,resources,grid);dirty=false;renderer.render(world.batch,vp,eye,lit);
-    const g2=exportCanvas();g.drawImage(g2,0,0);
+    const g2=renderCleanFrame();g.drawImage(g2,0,0);
     if(now-start>=duration){recorder.stop();return;}requestAnimationFrame(tick);
   }requestAnimationFrame(tick);
 }
@@ -458,17 +497,18 @@ function bindUI(){
 }
 let lastRender='';
 function loop(now){
+  workbench?.tick(now);
   if(!recording){
     if(playing){
       if(!lastTime)lastTime=now;accum+=Math.min(100,now-lastTime);lastTime=now;
       const step=1000/projectData.fps;
       if(accum>=step){const n=Math.floor(accum/step);accum%=step;projectData.frame=(projectData.frame-1+n)%projectData.end+1;dirty=true;$('frameInput').value=projectData.frame;drawTimeline();}
     }
-    const signature=JSON.stringify([camera,lit,grid,tool,projectData.selected,viewW,viewH]);
+    const signature=JSON.stringify([camera,lit,grid,tool,projectData.selected,viewW,viewH,workbench?.revision]);
     if(dirty||signature!==lastRender){
       cameraMatrices();
-      if(dirty){world=buildWorld(projectData,resources,grid);dirty=false;}
-      renderer.render(world.batch,vp,eye,lit);drawOverlay();lastRender=signature;
+      if(dirty){world=buildWorld(projectData,resources,grid&&!workbench?.view(),!workbench?.view());dirty=false;}
+      renderer.render(world.batch,vp,eye,lit,workbench?.lighting());drawOverlay();lastRender=signature;
     }
   }
   requestAnimationFrame(loop);
@@ -476,8 +516,8 @@ function loop(now){
 async function init(){
   try{
     renderer=new Renderer(canvas);store=await new AssetStore().init();resources=await new Resources(store,renderer).init();
-    try{const saved=localStorage.getItem('bloxd-studio-project');if(saved){const p=JSON.parse(saved);if(p.version===1&&Array.isArray(p.objects))projectData=p;}}catch{}
-    if(!projectData.objects.some(o=>o.keys.length)&&projectData.name==='Aurora Outpost'){
+    try{const saved=localStorage.getItem('bloxd-studio-project');if(saved){const p=JSON.parse(saved);if(p.version===1&&Array.isArray(p.objects))projectData=migrateProject(p);}}catch{}
+    if(!projectData.objects.some(o=>o.keys.length)&&projectData.name==='Aurora Outpost'&&projectData.objects[0]?.type==='actor'){
       const hero=projectData.objects[0],base={...hero};
       for(const [frame,angle] of [[1,0],[25,1],[49,0],[73,1],[97,0],[120,0]]){
         const pose={2:[0,-12+angle*12,0],3:[-12,0,16],5:[-55-angle*25,0,-28-angle*12]};
@@ -486,7 +526,16 @@ async function init(){
     }
     await hydrateProject();
     for(const o of projectData.objects)if(o.customSkin)await loadCustomSkin(o);
-    bindUI();resize();new ResizeObserver(resize).observe(viewport);renderLibrary();requestAnimationFrame(loop);
+    bindUI();
+    workbench=installWorkbench({
+      get project(){return projectData;},get resources(){return resources;},get renderer(){return renderer;},
+      get world(){return world;},get eye(){return eye;},get camera(){return camera;},get tool(){return tool;},
+      get bone(){return bone;},set bone(v){bone=v;},get playing(){return playing;},
+      canvas,viewport,select,selected,current,edit,remember,notify,dialog,refreshUI,refreshInspector,
+      setTool,changeFrame,rayAt,screen,frameSelection,menu,icon,download,
+      redraw(){dirty=true;},save(){invalidate();},stopPlayback(){if(playing)togglePlay();}
+    });
+    await workbench.loadSurfaces();resize();new ResizeObserver(resize).observe(viewport);renderLibrary();requestAnimationFrame(loop);
   }catch(err){
     console.error(err);viewport.insertAdjacentHTML('beforeend',`<div class="toast" style="white-space:normal">Studio could not start. ${esc(err.message)}. Open through a local HTTP server.</div>`);
   }
