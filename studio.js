@@ -404,14 +404,21 @@ async function loadCustomSkin(o){
 function exportCanvas(){
   const out=document.createElement('canvas');out.width=canvas.width;out.height=canvas.height;
   const g=out.getContext('2d'),grad=g.createRadialGradient(out.width*.48,out.height*.38,0,out.width*.48,out.height*.38,out.width*.75);
-  grad.addColorStop(0,'#51555b');grad.addColorStop(.58,projectData.renderSettings?.background||'#34383e');grad.addColorStop(1,'#292c30');g.fillStyle=grad;g.fillRect(0,0,out.width,out.height);g.drawImage(canvas,0,0);return out;
+  grad.addColorStop(0,'#51555b');grad.addColorStop(.58,projectData.renderSettings?.background||'#34383e');grad.addColorStop(1,'#292c30');g.fillStyle=grad;g.fillRect(0,0,out.width,out.height);g.drawImage(advanced?.gpuCanvas()||canvas,0,0);return out;
+}
+function renderScene(batch,matrix,position){
+  const settings=workbench?.lighting()||{};
+  let rendered=false;
+  try{rendered=advanced?.renderGPU(batch,matrix,position,lit,settings)||false;}
+  catch(e){notify('WebGPU: '+e.message);}
+  if(!rendered)renderer.render(batch,matrix,position,lit,settings);
 }
 function renderCleanFrame(){
   const shot=shotAt(projectData,projectData.frame)||projectData.objects.find(o=>o.type==='camera'&&o.visible);
   const view=shot?cameraView(shot,projectData.frame):null;
-  if(view)renderer.render(buildWorld(projectData,resources,false,false).batch,multiply(perspective(view.fov,viewW/viewH,.05,150),lookAt(view.eye,view.target)),view.eye,lit,workbench?.lighting());
+  if(view)renderScene(buildWorld(projectData,resources,false,false).batch,multiply(perspective(view.fov,viewW/viewH,.05,150),lookAt(view.eye,view.target)),view.eye);
   else{
-    cameraMatrices();renderer.render(buildWorld(projectData,resources,false,false).batch,vp,eye,lit,workbench?.lighting());
+    cameraMatrices();renderScene(buildWorld(projectData,resources,false,false).batch,vp,eye);
   }
   const out=exportCanvas();dirty=true;lastRender='';return out;
 }
@@ -535,7 +542,7 @@ function loop(now){
     if(dirty||signature!==lastRender){
       cameraMatrices();
       if(dirty){world=buildWorld(projectData,resources,grid&&!workbench?.view(),!workbench?.view());dirty=false;}
-      renderer.render(world.batch,vp,eye,lit,workbench?.lighting());drawOverlay();lastRender=signature;
+      renderScene(world.batch,vp,eye);drawOverlay();lastRender=signature;
     }
   }
   requestAnimationFrame(loop);
@@ -564,7 +571,7 @@ async function init(){
     });
     advanced=installAdvanced({
       get project(){return projectData;},get resources(){return resources;},get renderer(){return renderer;},
-      selected,select,edit,remember,notify,dialog,menu,download,restore,refreshUI,stopPlayback(){if(playing)togglePlay();},
+        selected,select,edit,remember,notify,dialog,menu,download,restore,serialize:snapshot,refreshUI,stopPlayback(){if(playing)togglePlay();},
       redraw(){dirty=true;},save:invalidate,exportSequence,loadSurfaces:()=>workbench.loadSurfaces(),
       snapshotBatch:()=>buildWorld(projectData,resources,false,false).batch
     });

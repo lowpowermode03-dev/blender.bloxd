@@ -4,12 +4,29 @@ import {entity,evaluate,insertKey} from './world.js';
 import {exportGLTF,importGLTF,embeddedGLTFTexture} from './gltf.js';
 import {DEFAULT_FRAGMENT} from './engine.js';
 import {DEFAULT_WGSL,previewWGSL} from './shaders.js';
+import {DEFAULT_SCENE_WGSL,SceneGPU} from './webgpu-scene.js';
+import {RemoteSession} from './remote-session.js';
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
 export function installAdvanced(api){
   let appliedShader,shaderError,peer=null,peerTimer,lastSent='',receiving=false;
+  let remote=null,remoteTimer,remoteLast='',remoteReceiving=false,sceneSource,scenePending;
+  const gpu=new SceneGPU(api.renderer.canvas,api.renderer.textureSources,()=>api.notify('WebGPU device lost. Using WebGL.'));
+  function syncScene(){
+    const source=api.project.renderSettings?.sceneWGSL||'';
+    if(source===sceneSource||source===scenePending)return;
+    if(!source){sceneSource='';gpu.disable();api.redraw();return;}
+    scenePending=source;
+    gpu.compile(source).then(()=>{
+      if((api.project.renderSettings?.sceneWGSL||'')!==source){gpu.disable();sceneSource=undefined;}
+      else sceneSource=source;
+      api.redraw();
+    }).catch(e=>{sceneSource=source;gpu.disable();api.redraw();api.notify('WGSL scene: '+e.message);})
+      .finally(()=>{if(scenePending===source)scenePending=undefined;});
+  }
   function syncShader(){
+    syncScene();
     const source=api.project.renderSettings?.glsl||'';
     if(source===appliedShader||source===shaderError)return;
     try{api.renderer.setFragment(source);appliedShader=source;shaderError=undefined;}
@@ -125,16 +142,22 @@ export function installAdvanced(api){
   }
   function shaderEditor(){
     const settings=api.project.renderSettings||{};let lang='glsl',stop=null;
-    const sources={glsl:settings.glsl||DEFAULT_FRAGMENT,wgsl:settings.wgsl||DEFAULT_WGSL};
-    api.dialog('Shader editor','<div class="advanced-tools"><select id="shaderLang"><option value="glsl">GLSL · viewport</option><option value="wgsl">WGSL · WebGPU preview</option></select></div>'+
+    const sources={glsl:settings.glsl||DEFAULT_FRAGMENT,wgsl:settings.wgsl||DEFAULT_WGSL,sceneWGSL:settings.sceneWGSL||DEFAULT_SCENE_WGSL};
+    api.dialog('Shader editor','<div class="advanced-tools"><select id="shaderLang"><option value="glsl">GLSL · viewport</option><option value="sceneWGSL">WGSL · scene renderer</option><option value="wgsl">WGSL · preview</option></select></div>'+
       '<textarea id="shaderCode" class="shader-code" spellcheck="false"></textarea><canvas id="shaderPreview" width="480" height="180" hidden></canvas>'+
-      '<div class="advanced-tools"><button class="wide-button" id="shaderApply">Compile &amp; save</button><button class="wide-button" id="shaderDefault">Restore default</button></div><pre id="shaderStatus" class="shader-status"></pre>');
+      '<div class="advanced-tools"><button class="wide-button" id="shaderApply">Compile &amp; save</button><button class="wide-button" id="shaderDefault">Restore default</button></div>'+
+      '<button class="wide-button" id="useWebGL">Use WebGL renderer</button><pre id="shaderStatus" class="shader-status"></pre>');
     const code=$('shaderCode'),preview=$('shaderPreview'),status=$('shaderStatus');code.value=sources.glsl;
     $('shaderLang').onchange=e=>{sources[lang]=code.value;lang=e.target.value;code.value=sources[lang];preview.hidden=lang!=='wgsl';stop?.();stop=null;status.textContent='';};
-    $('shaderDefault').onclick=()=>{code.value=lang==='glsl'?DEFAULT_FRAGMENT:DEFAULT_WGSL;};
+    $('shaderDefault').onclick=()=>{code.value=lang==='glsl'?DEFAULT_FRAGMENT:lang==='sceneWGSL'?DEFAULT_SCENE_WGSL:DEFAULT_WGSL;};
+    $('useWebGL').onclick=()=>{
+      api.edit(()=>{api.project.renderSettings||={};delete api.project.renderSettings.sceneWGSL;});
+      sceneSource='';gpu.disable();api.redraw();status.textContent='WebGL renderer active';
+    };
     $('shaderApply').onclick=async()=>{
       try{
         if(lang==='glsl')api.renderer.setFragment(code.value);
+        else if(lang==='sceneWGSL'){await gpu.compile(code.value);sceneSource=code.value;api.redraw();}
         else{stop?.();stop=await previewWGSL(preview,code.value);}
         api.edit(()=>{api.project.renderSettings||={};api.project.renderSettings[lang]=code.value;});
         if(lang==='glsl')appliedShader=code.value;
@@ -191,11 +214,51 @@ export function installAdvanced(api){
       $('dialog').close();api.notify('Local tab sync connected');
     };
   }
+  function sharedSnapshot(){
+    const p=JSON.parse(api.serialize());delete p.frame;delete p.selected;return JSON.stringify(p);
+  }
+  function disconnectRemote(){
+    clearInterval(remoteTimer);remote?.close();remote=null;
+  }
+  function remoteCollaboration(){
+    api.dialog('Remote collaboration','<p>Exchange an invitation and answer with another editor. Connected peers share project snapshots directly. Incoming snapshots replace the open project.</p>'+
+      '<label class="prop-label"><input type="checkbox" id="useStun"> Use public Google STUN for internet connections</label>'+
+      '<p class="prop-help">STUN shares your network address with Google. Without it, connections may only work on a local network. Some networks require a relay, which is unavailable here.</p>'+
+      '<textarea class="shader-code" id="signalCode" placeholder="Paste an invitation or answer here"></textarea>'+
+      '<div class="advanced-tools"><button class="wide-button" id="makeOffer">Create invitation</button><button class="wide-button" id="makeAnswer">Answer invitation</button></div>'+
+      '<div class="advanced-tools"><button class="wide-button" id="acceptAnswer">Accept answer</button><button class="wide-button" id="endRemote">Disconnect</button></div>'+
+      '<button class="wide-button" id="copySignal">Copy code</button><pre class="shader-status" id="remoteStatus"></pre>');
+    const status=s=>{if($('remoteStatus'))$('remoteStatus').textContent=s;};
+    const create=initiator=>{
+      disconnectRemote();remoteLast=sharedSnapshot();
+      remote=new RemoteSession({stun:$('useStun').checked,onStatus:status,onOpen:()=>{
+        if(initiator)remote?.send(remoteLast);
+        remoteTimer=setInterval(()=>{
+          if(remoteReceiving||!remote)return;
+          const s=sharedSnapshot();if(s!==remoteLast){remoteLast=s;remote.send(s);}
+        },1200);
+      },onSnapshot:async text=>{
+        remoteReceiving=true;
+        try{
+          const p=JSON.parse(text);p.frame=api.project.frame;p.selected=api.project.selected;
+          await api.restore(JSON.stringify(p));remoteLast=sharedSnapshot();
+        }finally{remoteReceiving=false;}
+      }});
+    };
+    const run=fn=>async()=>{try{await fn();}catch(e){status(e.message);}};
+    $('makeOffer').onclick=run(async()=>{create(true);status('Gathering network candidates…');$('signalCode').value=await remote.offer();status('Send this invitation to the other editor.');});
+    $('makeAnswer').onclick=run(async()=>{const code=$('signalCode').value;create(false);status('Gathering network candidates…');$('signalCode').value=await remote.answer(code);status('Send this answer to the inviting editor.');});
+    $('acceptAnswer').onclick=run(async()=>{if(!remote)throw Error('Create an invitation first');await remote.accept($('signalCode').value);status('Connecting…');});
+    $('endRemote').onclick=()=>{disconnectRemote();status('Disconnected');};
+    $('copySignal').onclick=run(async()=>{await navigator.clipboard.writeText($('signalCode').value);status('Code copied');});
+    if(remote)status('A session is active or awaiting connection.');
+  }
   function tools(e){
     api.menu(e.currentTarget,[['Shader editor','sliders',shaderEditor],['Advanced lighting','sun',lighting],['Animation actions','film',actions],
       ['Add group','layers',group],['Import glTF','upload',importGltf],['Export glTF snapshot','download',exportGltf],
-      ['Local collaboration','person',collaboration],['Image sequence','image',api.exportSequence]]);
+      ['Local collaboration','person',collaboration],['Remote collaboration','person',remoteCollaboration],['Image sequence','image',api.exportSequence]]);
   }
   $('advancedMenu').onclick=tools;$('graphButton').onclick=graph;
-  return {inspector,syncShader,graph};
+  return {inspector,syncShader,graph,gpuCanvas:()=>gpu.active?gpu.canvas:null,
+    renderGPU:(...args)=>gpu.render(...args)};
 }

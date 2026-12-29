@@ -28,11 +28,13 @@ Insert keys with I or the properties panel. Scrub the timeline, drag diamonds to
 
 Save and open project JSON from the Project menu. Local recovery uses browser storage. Export produces a clean PNG frame or a WebM animation when the browser supports MediaRecorder. If a camera exists, exports use the active camera cut or the first visible camera. Without a camera, exports use the viewport.
 
-The graph button opens per-channel curves for transforms and character joints. Select a key to reveal its Bézier handles. Tools contains saved animation actions, groups, glTF interchange, lighting, shader editing, local tab collaboration and PNG sequence rendering. Properties provides parenting, copy-location, copy-rotation and track-to constraints, material tint and opacity, and block shapes.
+The graph button opens per-channel curves for transforms and character joints. Select a key to reveal its Bézier handles. Tools contains saved animation actions, groups, glTF interchange, lighting, shader editing, collaboration and PNG sequence rendering. Properties provides parenting, copy-location, copy-rotation and track-to constraints, material tint and opacity, and block shapes.
 
-GLSL compiles into the live WebGL viewport. WGSL compiles in a separate WebGPU shader preview when a compatible adapter is available. The preview expects vertex and fragment entry points named `vs` and `fs` and a 16-byte parameter uniform at group 0, binding 0.
+GLSL compiles into the live WebGL viewport. The shader editor also offers a WGSL scene renderer and a separate fullscreen preview. Both require a compatible WebGPU adapter. Scene shaders use `vs` and `fs`, the studio's position, normal, UV and tint attributes at locations 0–3, a 272-byte scene uniform at group 0 binding 0, and a texture and sampler at group 1 bindings 0 and 1. The default scene shader includes sun and point lighting, fog and filmic tone mapping. WebGL currently supplies shadow maps. Use the WebGL renderer button to return to it.
 
 Image sequences render frames independently into a ZIP, with a limit of 240 frames per export. glTF 2.0 export captures the current scene as a static snapshot. Import supports embedded JSON buffers, triangle meshes and the first embedded base-color texture. Local collaboration synchronizes tabs on the same browser and origin through BroadcastChannel.
+
+Remote collaboration uses an ordered WebRTC data channel. Open Tools → Remote collaboration in both browsers. Create an invitation in one browser, share it with the other editor, answer it there, and paste the answer into the first browser. The inviting editor's project becomes the initial shared project. Subsequent edits exchange whole project snapshots up to 16 MB. Connect only to trusted editors because incoming snapshots replace the open project. Optional public STUN can help with internet connections and shares your network address with Google. Networks requiring a TURN relay cannot currently connect. Simultaneous edits use last-arriving snapshots.
 
 ## Imports
 
@@ -46,9 +48,9 @@ Recording JSON creates editable player keyframes:
 
     {"players":[{"name":"Player","preset":"bob","frames":[{"frame":1,"position":[0,0,0],"rotation":[0,0,0],"pose":{"2":[0,20,0]}}]}]}
 
-Scene → Import Bloxd schematic reads the Avro-encoded `.bloxdschem` chunk format. Known block names are mapped to the visual library, and unmapped types are reported and skipped. Imports are limited to 20,000 visible blocks. Scene → Import decoded replay accepts JSON with `meta.tickRate` and `ticks[].players[]` snapshots containing `id`, `position`, and optional `yaw` and `pitch`. Raw `.bloxdreplay` files require a version-specific binary decoder. The separate recording importer handles the JSON format shown above.
+Scene → Import Bloxd schematic reads the Avro-encoded `.bloxdschem` chunk format. Known block names are mapped to the visual library, and unmapped types are reported and skipped. Imports are limited to 20,000 visible blocks. Scene → Import Bloxd replay reads version 9 compressed Avro records and creates editable player tracks. Set the replay tick rate in the import dialog. Initial terrain can be included up to 20,000 mapped blocks. Later block changes, cosmetics and other replay events are currently omitted. The decoder has synthetic round-trip tests and still needs validation against real replay files. Scene → Import decoded replay accepts JSON with `meta.tickRate` and `ticks[].players[]` snapshots containing `id`, `position`, and optional `yaw` and `pitch`. The separate recording importer handles the JSON format shown above.
 
-The numeric block-name lookup is derived from the factual ID list in [replayutils](https://github.com/quentin-x/replayutils/blob/main/block-names.js). The schematic format was researched using the public [format handler](https://github.com/hansdiewurst/converter/blob/main/src/schematic-handlers/bloxdschem.ts). No third-party editor or decoder code is executed.
+The numeric block-name lookup is derived from the factual ID list in [replayutils](https://github.com/quentin-x/replayutils/blob/main/block-names.js). The v9 schema and entity field mapping were derived from static inspection of [replayutils](https://github.com/quentin-x/replayutils). The schematic format was researched using the public [format handler](https://github.com/hansdiewurst/converter/blob/main/src/schematic-handlers/bloxdschem.ts). No third-party editor or decoder code is executed.
 
 ## Assets and development
 

@@ -2,6 +2,7 @@ import {add,sub,mul,norm,cross,rad,transform} from './engine.js';
 import {entity,evaluate,insertKey,BLOCK_SIZE,PLAYER_SCALE} from './world.js';
 import {rigBounds,rayBox,mirrorPose,setAtFrame,cameraRotation,cameraView,shotAt,snapBlock,parseSceneImport,parseRecording,moveSelection} from './editor-tools.js';
 import {readSchematic,schematicObjects,decodedReplayObjects} from './formats.js';
+import {readNativeReplay,replayPlayers,replayTerrain} from './replay-v9.js';
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
@@ -157,6 +158,32 @@ export function installWorkbench(api){
     for(const o of actors)[o.texture]=await api.resources.skin(o.preset);
     api.edit(()=>{api.project.objects.push(...actors);api.project.selected=actors[0].id;api.project.end=Math.max(api.project.end,...actors.flatMap(o=>o.keys.map(k=>k.frame)));});
     api.notify(actors.length+' replay players imported');
+  });}
+  function importNativeReplay(){file('.bloxdreplay',async f=>{
+    if(f.size>32*1024*1024)throw Error('Replay exceeds 32 MB');
+    const [schema,bytes]=await Promise.all([
+      fetch('./replay-v9-schema.json').then(r=>{if(!r.ok)throw Error('Replay schema unavailable');return r.json();}),f.arrayBuffer()
+    ]);
+    const replay=await readNativeReplay(bytes,schema);
+    api.dialog('Import Bloxd replay','<p>Version 9 · '+replay.ticks.length+' ticks. Import player motion as editable keyframes.</p>'+
+      '<label class="prop-label">Replay ticks per second</label><input class="prop-input" id="replayRate" type="number" min="1" max="120" value="20">'+
+      '<label class="prop-label"><input id="replayBlocks" type="checkbox"> Include initial terrain</label>'+
+      '<p class="prop-help">Initial terrain is limited to 20,000 mapped blocks. Later block changes are not imported.</p>'+
+      '<button class="wide-button" id="replayImport">Import replay</button>');
+    $('replayImport').onclick=async()=>{
+      try{
+        const rate=+$('replayRate').value;if(!Number.isFinite(rate)||rate<1||rate>120)throw Error('Enter a valid tick rate');
+        const actors=replayPlayers(replay,api.project.fps,rate);let blocks=[];
+        if($('replayBlocks').checked){
+          const names=await (await fetch('./block-names.json')).json();
+          blocks=replayTerrain(replay,names,Object.keys(api.resources.data.tileOf)).objects;
+        }
+        for(const o of actors)[o.texture]=await api.resources.skin(o.preset);
+        api.edit(()=>{api.project.objects.push(...blocks,...actors);api.project.selected=actors[0].id;
+          api.project.end=Math.max(api.project.end,...actors.flatMap(o=>o.keys.map(k=>k.frame)));});
+        $('dialog').close();api.notify(actors.length+' players and '+blocks.length+' blocks imported');
+      }catch(e){api.notify(e.message);}
+    };
   });}
   function settings(){
     const s=api.project.renderSettings||{};
@@ -364,7 +391,7 @@ export function installWorkbench(api){
     ['Cut to camera','key',addCut],['Add point light','sun',()=>addObject('light','Point light',{pos:[1,2,1],power:3,color:[1,.8,.55]})],null,
     ['Add text','image',addText],['Import picture','upload',importPicture],['Import OBJ mesh','box',importMesh],['Import audio','film',importAudio],
     ['Import block scene','folderOpen',importWorld],['Import Bloxd schematic','box',importSchematic],
-    ['Import recording JSON','film',importRecording],['Import decoded replay','film',importDecodedReplay]
+    ['Import recording JSON','film',importRecording],['Import Bloxd replay','film',importNativeReplay],['Import decoded replay','film',importDecodedReplay]
   ]);
   $('addMenu').onclick=e=>api.menu(e.currentTarget,[
     ['Player','person',()=>{const o=addObject('actor','Player',{preset:'bob',scale:[PLAYER_SCALE,PLAYER_SCALE,PLAYER_SCALE]});api.resources.skin('bob').then(([key])=>{o.texture=key;bump();});}],
