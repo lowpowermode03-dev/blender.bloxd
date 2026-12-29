@@ -215,7 +215,7 @@ function cameraMatrices(){
   const view=workbench?.view();
   eye=view?.eye||add(t,[Math.sin(yaw)*Math.cos(pitch)*d,Math.sin(pitch)*d,Math.cos(yaw)*Math.cos(pitch)*d]);
   viewTarget=view?.target||t;viewFov=view?.fov||42;
-  vp=multiply(perspective(viewFov,viewW/viewH,.05,150),lookAt(eye,viewTarget));
+  vp=multiply(perspective(viewFov,viewW/viewH,.05,Math.max(150,camera.distance*5)),lookAt(eye,viewTarget));
 }
 function screen(p){return project(vp,p,viewW,viewH);}
 const corners=({lo,hi})=>Array.from({length:8},(_,i)=>[i&1?hi[0]:lo[0],i&2?hi[1]:lo[1],i&4?hi[2]:lo[2]]);
@@ -362,10 +362,10 @@ canvas.onpointermove=e=>{
   }
 };
 canvas.onpointerup=canvas.onpointercancel=()=>{if(drag?.kind==='gizmo'){invalidate();refreshUI();}drag=null;};
-canvas.addEventListener('wheel',e=>{e.preventDefault();camera.distance=clamp(camera.distance*Math.exp(e.deltaY*.001),2,65);},{passive:false});
+canvas.addEventListener('wheel',e=>{e.preventDefault();camera.distance=clamp(camera.distance*Math.exp(e.deltaY*.001),2,100000);},{passive:false});
 function frameSelection(){
   const b=world?.bounds.get(selected()?.id);if(!b)return;
-  camera.target=b.lo.map((v,i)=>(v+b.hi[i])/2);camera.distance=clamp(Math.hypot(...sub(b.hi,b.lo))*1.7,3,45);
+  camera.target=b.lo.map((v,i)=>(v+b.hi[i])/2);camera.distance=clamp(Math.hypot(...sub(b.hi,b.lo))*1.7,3,100000);
 }
 function menu(button,items){
   const pop=$('popover'),r=button.getBoundingClientRect();

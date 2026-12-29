@@ -1,6 +1,7 @@
 import {Batch,box,compose,multiply,identity,modelGeometry,mobGeometry,transform,sampleClip,boneMatrices,translate,bonePivots} from './engine.js';
 import {channelValue,setChannel,curveValue,channelsFor} from './curves.js';
 import {objectMatrix} from './scene-graph.js';
+import {drawBlockMap} from './block-map.js';
 export const uid=()=>globalThis.crypto?.randomUUID?.()||Math.random().toString(36).slice(2);
 export const BLOCK_SIZE=.72;
 export const PLAYER_SCALE=BLOCK_SIZE;
@@ -96,7 +97,9 @@ export function buildWorld(project,resources,showGrid=true,helpers=true){
       }
     }
     const before=new Map([...batch.groups].map(([k,v])=>[k,v.length]));
-    if(obj.type==='terrain'){
+    if(obj.type==='blockmap'&&obj.mapData){
+      drawBlockMap(batch,obj.mapData,m,resources);
+    } else if(obj.type==='terrain'){
       const s=.72;
       for(let x=-5;x<=5;x++)for(let z=-4;z<=4;z++){
         const r=(x/5.2)**2+(z/4.25)**2;

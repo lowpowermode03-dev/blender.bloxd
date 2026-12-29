@@ -22,12 +22,12 @@ export function decodeRuns(bytes){
   while(i<bytes.length){const count=read(),id=read();if(count<1||count>blocks.length-at||id>0xffffffff)throw Error('Invalid block run length');blocks.fill(id,at,at+count);at+=count;}
   if(at!==blocks.length)throw Error('Incomplete chunk');return blocks;
 }
-export function readSchematic(bytes){
+export function readSchematic(bytes,maxChunks=4096){
   const r=new AvroReader(bytes),header=r.b[0]===4&&r.b[1]===0&&r.b[2]===0&&r.b[3]===0;
   if(header)r.take(4);
   const name=r.string(),origin=[r.long(),r.long(),r.long()],size=[r.long(),r.long(),r.long()];
   if(size.some(n=>n<1||n>100000))throw Error('Invalid schematic dimensions');
-  const chunks=r.array(()=>({pos:[r.long(),r.long(),r.long()],blocks:decodeRuns(r.bytes())}),4096);
+  const chunks=r.array(()=>({pos:[r.long(),r.long(),r.long()],blocks:decodeRuns(r.bytes())}),maxChunks);
   return {name,origin,size,chunks,header};
 }
 const aliases={

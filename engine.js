@@ -116,8 +116,9 @@ const faces=[
   [[1,0,1],[1,0,0],[1,1,0],[1,1,1]],[[0,0,0],[0,0,1],[0,1,1],[0,1,0]],
   [[0,1,1],[1,1,1],[1,1,0],[0,1,0]],[[0,0,0],[1,0,0],[1,0,1],[0,0,1]]
 ];
-export function box(batch,m,key,tiles,color=[1,1,1]){
+export function box(batch,m,key,tiles,color=[1,1,1],faceMask=63){
   faces.forEach((f,face)=>{
+    if(!(faceMask&(1<<face)))return;
     const pts=f.map(p=>transform(m,p.map(v=>v-.5)).slice(0,3));
     const tile=Array.isArray(tiles)?tiles[face]:tiles;
     let uv=[[0,0],[1,0],[1,1],[0,1]];

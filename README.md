@@ -44,6 +44,8 @@ Block scene JSON uses coordinates in scene units:
 
     {"blocks":[{"position":[0,0,0],"tile":"stone"}]}
 
+Scene → Import Bloxd map accepts `.bloxdschem` and `.bloxdshem` filenames containing the Bloxd schematic format. Choose local placement or original world coordinates. The map becomes a movable scene object with hidden faces removed. Its Properties panel supports setting and removing blocks by coordinates relative to the map origin. Maps of up to 20,000 blocks can also be converted into individually selectable objects. Map import supports up to 1,024 chunks, 2 million mapped blocks and 300,000 visible blocks. Unsupported block types are skipped and reported.
+
 Recording JSON creates editable player keyframes:
 
     {"players":[{"name":"Player","preset":"bob","frames":[{"frame":1,"position":[0,0,0],"rotation":[0,0,0],"pose":{"2":[0,20,0]}}]}]}

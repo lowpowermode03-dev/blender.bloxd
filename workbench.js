@@ -3,6 +3,7 @@ import {entity,evaluate,insertKey,BLOCK_SIZE,PLAYER_SCALE} from './world.js';
 import {rigBounds,rayBox,mirrorPose,setAtFrame,cameraRotation,cameraView,shotAt,snapBlock,parseSceneImport,parseRecording,moveSelection} from './editor-tools.js';
 import {readSchematic,schematicObjects,decodedReplayObjects} from './formats.js';
 import {readNativeReplay,replayPlayers,replayTerrain} from './replay-v9.js';
+import {createBlockMap,mapSurfaces,expandBlockMap,editMapCell} from './block-map.js';
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
@@ -27,6 +28,7 @@ export function installWorkbench(api){
   let ids=new Set([api.project.selected]),revision=0,modal=null,boxDrag=null,viewMode='',cameraId=null,playState=null,keys=new Set(),pointer=[0,0],hot=0,lastTick=0;
   const hotbar=['stone','grass_block_side','dirt','sand','log_pine','stonebrick','glowstone','snow','Water'];
   const audioPlayers=new Map();
+  const mapEditState=new Map();
   const hud=document.createElement('div');hud.className='viewport-hud';hud.hidden=true;api.viewport.append(hud);
   const bump=()=>{revision++;api.redraw();};
   const selectedObjects=()=>api.project.objects.filter(o=>ids.has(o.id));
@@ -147,11 +149,33 @@ export function installWorkbench(api){
     api.edit(()=>{api.project.objects.push(...actors);api.project.selected=actors[0]?.id;api.project.end=Math.max(api.project.end,...actors.flatMap(o=>o.keys.map(k=>k.frame)));});
     for(const o of actors)[o.texture]=await api.resources.skin(o.preset);bump();api.notify(actors.length+' players imported');
   });}
-  function importSchematic(){file('.bloxdschem',async f=>{
+  function importSchematic(){file('.bloxdschem,.bloxdshem',async f=>{
     const schem=readSchematic(await f.arrayBuffer()),names=await (await fetch('./block-names.json')).json();
     const {objects,unknown}=schematicObjects(schem,names,Object.keys(api.resources.data.tileOf));
     api.edit(()=>{api.project.objects.push(...objects);api.project.selected=objects.at(-1)?.id;});
     api.notify(objects.length+' blocks imported'+(unknown.length?' · '+unknown.length+' unmapped block types skipped':''));
+  });}
+  function importMap(){file('.bloxdschem,.bloxdshem',async f=>{
+    if(f.size>64*1024*1024)throw Error('Map exceeds 64 MB');
+    const [bytes,names]=await Promise.all([f.arrayBuffer(),fetch('./block-names.json').then(r=>{
+      if(!r.ok)throw Error('Block names unavailable');return r.json();
+    })]);
+    const schem=readSchematic(bytes,1024);
+    const {object,unknown}=createBlockMap(schem,names,Object.keys(api.resources.data.tileOf));
+    // Validate surface limits before adding the map to the project.
+    mapSurfaces(object.mapData);
+    api.dialog('Import Bloxd map','<p>'+esc(object.name)+' · '+object.mapData.count.toLocaleString()+' blocks · '+object.mapData.chunks.length+' chunks</p>'+
+      '<p>Import as a movable, chunked map with hidden faces removed.</p>'+
+      (unknown.length?'<p class="prop-help">'+unknown.length+' unsupported block types will be skipped.</p>':'')+
+      '<label class="prop-label">Placement</label><select class="prop-input" id="mapPlacement">'+
+      '<option value="local">Schematic origin at scene origin</option><option value="world">Original world coordinates</option></select>'+
+      '<button class="wide-button accent" id="confirmMap">Import map</button>');
+    $('confirmMap').onclick=()=>{
+      if($('mapPlacement').value==='world')object.pos=schem.origin.map(n=>n*BLOCK_SIZE);
+      api.edit(()=>{api.project.objects.push(object);api.select(object.id);});
+      $('dialog').close();api.notify('Map imported');
+      requestAnimationFrame(()=>requestAnimationFrame(()=>api.frameSelection()));
+    };
   });}
   function importDecodedReplay(){file('.json',async f=>{
     const actors=decodedReplayObjects(JSON.parse(await f.text()),api.resources.data.presets,api.project.fps);
@@ -225,9 +249,38 @@ export function installWorkbench(api){
       <label class="prop-label">Volume</label><input class="prop-input" id="soundVolume" type="number" min="0" max="1" step=".05" value="${o.volume??1}">`;
     if(o.type==='actor')html=`<button class="wide-button" id="mirrorPose">Mirror pose</button><button class="wide-button" id="resetPose">Reset pose</button>
       <button class="wide-button" id="keyPose">Key current pose</button>`;
+    const mapState=mapEditState.get(o.id)||{point:[0,0,0],tile:'stone'};
+    if(o.type==='blockmap')html='<p class="prop-help">'+o.mapData.count.toLocaleString()+' blocks in '+o.mapData.chunks.length+' chunks</p>'+
+      '<label class="prop-label">Block coordinates from map origin</label><div class="xyz">'+
+      [0,1,2].map(i=>'<label class="axis-input"><span>'+'XYZ'[i]+'</span><input id="mapCell'+i+'" type="number" min="0" step="1" value="'+mapState.point[i]+'"></label>').join('')+'</div>'+
+      '<label class="prop-label">Block tile</label><input class="prop-input" id="mapTile" list="mapTiles" value="'+esc(mapState.tile)+'">'+
+      '<datalist id="mapTiles">'+Object.keys(api.resources.data.tileOf).map(t=>'<option value="'+esc(t)+'"></option>').join('')+'</datalist>'+
+      '<button class="wide-button" id="setMapCell">Set block</button><button class="wide-button" id="eraseMapCell">Remove block</button>'+
+      '<button class="wide-button" id="expandMap">Convert to editable blocks</button>'+
+      '<p class="prop-help">Conversion supports maps up to 20,000 blocks.</p>';
     if(!html)return;
     const el=document.createElement('div');el.className='prop-section';el.innerHTML='<div class="prop-title">'+(o.type==='actor'?'Pose tools':'Settings')+'</div>'+html;
     $('inspectorContent').append(el);
+    if(o.type==='blockmap'){
+      const change=erase=>{
+        try{
+          const point=[0,1,2].map(i=>Number($('mapCell'+i).value)),tile=erase?null:$('mapTile').value.trim();
+          if(!erase&&!Object.hasOwn(api.resources.data.tileOf,tile))throw Error('Choose a listed block tile');
+          const data=editMapCell(o.mapData,point,tile);
+          mapEditState.set(o.id,{point,tile:$('mapTile').value.trim()});
+          api.edit(()=>o.mapData=data);api.notify(erase?'Block removed':'Block updated');
+        }catch(e){api.notify(e.message);}
+      };
+      $('setMapCell').onclick=()=>change(false);$('eraseMapCell').onclick=()=>change(true);
+    }
+    if($('expandMap'))$('expandMap').onclick=()=>{
+      try{
+        const blocks=expandBlockMap(o.mapData);
+        for(const b of blocks)b.parentId=o.id;
+        api.edit(()=>{o.type='group';delete o.mapData;api.project.objects.push(...blocks);});
+        api.notify(blocks.length+' editable blocks created');
+      }catch(e){api.notify(e.message);}
+    };
     el.querySelectorAll('[data-wscalar]').forEach(i=>i.onchange=()=>api.edit(()=>{const k=i.dataset.wscalar,n=clamp(+i.value||0,k==='power'?0:.1,120);if(k==='power'||k==='fov')setAtFrame(o,api.project.frame,{[k]:n});else o[k]=n;}));
     if($('lightColor'))$('lightColor').onchange=e=>api.edit(()=>setAtFrame(o,api.project.frame,{color:e.target.value.match(/[\da-f]{2}/gi).map(x=>parseInt(x,16)/255)}));
     if($('textValue'))$('textValue').onchange=async e=>{api.edit(()=>o.text=e.target.value);await loadSurfaces();bump();};
@@ -390,7 +443,7 @@ export function installWorkbench(api){
     ['Scene settings','sliders',settings],['Add camera','camera',addCamera],['Camera view','eye',toggleCamera],
     ['Cut to camera','key',addCut],['Add point light','sun',()=>addObject('light','Point light',{pos:[1,2,1],power:3,color:[1,.8,.55]})],null,
     ['Add text','image',addText],['Import picture','upload',importPicture],['Import OBJ mesh','box',importMesh],['Import audio','film',importAudio],
-    ['Import block scene','folderOpen',importWorld],['Import Bloxd schematic','box',importSchematic],
+    ['Import block scene','folderOpen',importWorld],['Import Bloxd map','folderOpen',importMap],['Import Bloxd schematic','box',importSchematic],
     ['Import recording JSON','film',importRecording],['Import Bloxd replay','film',importNativeReplay],['Import decoded replay','film',importDecodedReplay]
   ]);
   $('addMenu').onclick=e=>api.menu(e.currentTarget,[
