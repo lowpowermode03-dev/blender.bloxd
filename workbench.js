@@ -37,7 +37,7 @@ export function installWorkbench(api){
     const id=primary||list.at(-1);api.select(id);ids=new Set(list);revision++;
   }
   function addObject(type,name,extra={}){
-    const o=entity(type,name,[0,0,0],extra);
+    const o=entity(type,name,api.place(),extra);
     api.edit(()=>{api.project.objects.push(o);api.select(o.id);});return o;
   }
   function addCamera(){
@@ -142,17 +142,17 @@ export function installWorkbench(api){
   }
   function importWorld(){file('.json',async f=>{
     const blocks=parseSceneImport(JSON.parse(await f.text()));
-    api.edit(()=>{api.project.objects.push(...blocks);api.project.selected=blocks.at(-1)?.id;});api.notify(blocks.length+' blocks imported');
+    api.edit(()=>{api.project.objects.push(...blocks);if(blocks.length)api.select(blocks.at(-1).id);});api.notify(blocks.length+' blocks imported');
   });}
   function importRecording(){file('.json',async f=>{
     const actors=parseRecording(JSON.parse(await f.text()),api.resources.data.presets);
-    api.edit(()=>{api.project.objects.push(...actors);api.project.selected=actors[0]?.id;api.project.end=Math.max(api.project.end,...actors.flatMap(o=>o.keys.map(k=>k.frame)));});
+    api.edit(()=>{api.project.objects.push(...actors);if(actors.length)api.select(actors[0].id);api.project.end=Math.max(api.project.end,...actors.flatMap(o=>o.keys.map(k=>k.frame)));});
     for(const o of actors)[o.texture]=await api.resources.skin(o.preset);bump();api.notify(actors.length+' players imported');
   });}
   function importSchematic(){file('.bloxdschem,.bloxdshem',async f=>{
     const schem=readSchematic(await f.arrayBuffer()),names=await (await fetch('./block-names.json')).json();
     const {objects,unknown}=schematicObjects(schem,names,Object.keys(api.resources.data.tileOf));
-    api.edit(()=>{api.project.objects.push(...objects);api.project.selected=objects.at(-1)?.id;});
+    api.edit(()=>{api.project.objects.push(...objects);if(objects.length)api.select(objects.at(-1).id);});
     api.notify(objects.length+' blocks imported'+(unknown.length?' · '+unknown.length+' unmapped block types skipped':''));
   });}
   function importMap(){file('.bloxdschem,.bloxdshem',async f=>{
@@ -180,7 +180,7 @@ export function installWorkbench(api){
   function importDecodedReplay(){file('.json',async f=>{
     const actors=decodedReplayObjects(JSON.parse(await f.text()),api.resources.data.presets,api.project.fps);
     for(const o of actors)[o.texture]=await api.resources.skin(o.preset);
-    api.edit(()=>{api.project.objects.push(...actors);api.project.selected=actors[0].id;api.project.end=Math.max(api.project.end,...actors.flatMap(o=>o.keys.map(k=>k.frame)));});
+    api.edit(()=>{api.project.objects.push(...actors);api.select(actors[0].id);api.project.end=Math.max(api.project.end,...actors.flatMap(o=>o.keys.map(k=>k.frame)));});
     api.notify(actors.length+' replay players imported');
   });}
   function importNativeReplay(){file('.bloxdreplay',async f=>{
@@ -203,7 +203,7 @@ export function installWorkbench(api){
           blocks=replayTerrain(replay,names,Object.keys(api.resources.data.tileOf)).objects;
         }
         for(const o of actors)[o.texture]=await api.resources.skin(o.preset);
-        api.edit(()=>{api.project.objects.push(...blocks,...actors);api.project.selected=actors[0].id;
+        api.edit(()=>{api.project.objects.push(...blocks,...actors);api.select(actors[0].id);
           api.project.end=Math.max(api.project.end,...actors.flatMap(o=>o.keys.map(k=>k.frame)));});
         $('dialog').close();api.notify(actors.length+' players and '+blocks.length+' blocks imported');
       }catch(e){api.notify(e.message);}

@@ -72,10 +72,13 @@ export class AssetStore {
   }
 }
 export function decodeModel(bytes) {
+  if(bytes.byteLength<4)throw Error('Truncated model');
   const dv=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength), size=dv.getUint32(0,true);
+  if(size>bytes.byteLength-4)throw Error('Invalid model header');
   const header=JSON.parse(new TextDecoder().decode(bytes.subarray(4,4+size))), base=(4+size+3)&~3, refs={};
   for(const [name,[offset,len,type]] of Object.entries(header.refs||{})){
-    const raw=bytes.slice(base+offset,base+offset+len);
+    if(offset<0||len<0||base+offset+len>bytes.byteLength||(type==='Float32Array'&&len%4))throw Error('Invalid model buffer');
+    const raw=Uint8Array.from(bytes.subarray(base+offset,base+offset+len));
     refs[name]=type==='Float32Array'?new Float32Array(raw.buffer):raw;
   }
   return {...header,refs};
@@ -129,7 +132,7 @@ export function box(batch,m,key,tiles,color=[1,1,1],faceMask=63){
     for(const tri of [[0,1,2],[0,2,3]])batch.triangle(key,tri.map(i=>pts[i]),tri.map(i=>uv[i]),color);
   });
 }
-export function modelGeometry(batch,model,mat,key,pose={},meshName='body'){
+export function modelGeometry(batch,model,mat,key,pose={},meshName='body',color=[1,1,1]){
   const {pos,uv,bone}=model.refs, range=model.meshes?.[meshName]||[0,pos.length/3];
   const mats=bone?boneMatrices(pose):null;
   const start=range[0], end=start+range[1];
@@ -140,7 +143,7 @@ export function modelGeometry(batch,model,mat,key,pose={},meshName='body'){
       const world=mats?multiply(mat,mats[bone[j]]||identity()):mat;
       pts.push(transform(world,local).slice(0,3));tex.push([uv[j*2],uv[j*2+1]]);
     }
-    batch.triangle(key,pts,tex);
+    batch.triangle(key,pts,tex,color);
   }
 }
 export function mobGeometry(batch,model,mat,key,angles={}){

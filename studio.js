@@ -4,6 +4,7 @@ import {entity,initialProject,evaluate,insertKey,applyClip,buildWorld,migratePro
 import {mirrorPose,rigBounds,rayBox,setAtFrame,cameraRotation,cameraView,shotAt,snapBlock,parseSceneImport,parseRecording,moveSelection} from './editor-tools.js';
 import {installWorkbench} from './workbench.js';
 import {installAdvanced} from './advanced.js';
+import {freePlacement} from './placement.js';
 import {zipFiles} from './sequence.js';
 import {icon,hydrate} from './icons.js';
 const $=id=>document.getElementById(id), esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -112,7 +113,10 @@ function refreshInspector(){
   });
   if($('blockSelect'))$('blockSelect').onchange=e=>edit(()=>o.tile=e.target.value);
   if($('parentActor'))$('parentActor').onchange=e=>edit(()=>{
-    o.parentActor=e.target.value||undefined;o.pos=[0,0,0];o.rot=[0,0,0];o.scale=[1,1,1];o.keys=[];
+    const parent=e.target.value;o.parentActor=parent||undefined;
+    if(parent)delete o.parentId;
+    o.pos=parent?[0,0,0]:freePlacement(projectData,world?.bounds);
+    o.rot=[0,0,0];o.scale=[1,1,1];o.keys=[];
   });
   if($('handSelect'))$('handSelect').onchange=e=>edit(()=>o.hand=e.target.value);
   if($('applyClip'))$('applyClip').onclick=()=>{
@@ -126,9 +130,14 @@ function refreshInspector(){
   advanced?.inspector(o);
 }
 function duplicate(){const o=selected();if(!o)return;edit(()=>{
-  const copy=structuredClone(o);copy.id=crypto.randomUUID();copy.name+=' copy';copy.pos[0]+=.8;copy.keys=[];projectData.objects.push(copy);projectData.selected=copy.id;
+  const copy=structuredClone(o);copy.id=crypto.randomUUID();copy.name+=' copy';copy.pos[0]+=.8;copy.keys=[];projectData.objects.push(copy);select(copy.id);
 });}
-function removeObject(){const o=selected();if(!o)return;edit(()=>{projectData.objects=projectData.objects.filter(x=>x.id!==o.id);projectData.selected=projectData.objects[0]?.id;});}
+function removeObject(){const o=selected();if(!o)return;edit(()=>{
+  for(const x of projectData.objects)if(x.parentActor===o.id){
+    delete x.parentActor;x.pos=[...o.pos];x.rot=[...o.rot];x.keys=[];
+  }
+  projectData.objects=projectData.objects.filter(x=>x.id!==o.id);select(projectData.objects[0]?.id);
+});}
 function refreshOutliner(){
   const el=$('outlinerList');el.innerHTML=projectData.objects.map(o=>`<div class="out-row ${o.id===projectData.selected?'selected':''}">
     <span class="icon">${icon(o.type==='actor'?'person':o.type==='mob'?'person':'box')}</span>
@@ -200,8 +209,8 @@ async function addAsset(e){
   if(e.kind==='actor'){o.preset=e.id;[o.texture]=await resources.skin(e.id);o.scale=[PLAYER_SCALE,PLAYER_SCALE,PLAYER_SCALE];}
   else if(e.kind==='block'){o.tile=e.id;window.lastTile=e.id;}
   else{o.asset=e.id;await resources.model(e.id);}
-  const count=projectData.objects.filter(x=>x.type===o.type).length;
-  o.pos=[(count%3-1)*1.8,0,1.1];edit(()=>{projectData.objects.push(o);projectData.selected=o.id;});notify(e.name+' added');
+  o.pos=freePlacement(projectData,world?.bounds);
+  edit(()=>{projectData.objects.push(o);select(o.id);});notify(e.name+' added');
 }
 function setCategory(c){category=c;libraryPage=60;document.querySelectorAll('[data-category]').forEach(b=>b.classList.toggle('active',b.dataset.category===c));renderLibrary();}
 function resize(){
@@ -341,7 +350,7 @@ canvas.onpointerdown=e=>{
     else if(tool==='block'){
       const ray=rayAt(x,y),t=-eye[1]/ray[1];if(t>0){
         const p=add(eye,mul(ray,t)),o=entity('block','Stone block',[Math.round(p[0]/.72)*.72,0,Math.round(p[2]/.72)*.72],{tile:window.lastTile||'stone'});
-        edit(()=>{projectData.objects.push(o);projectData.selected=o.id;});notify('Block placed');
+        edit(()=>{projectData.objects.push(o);select(o.id);});notify('Block placed');
       }return;
     }else{const id=pick(x,y);if(id){select(id);if(tool==='pose'&&selected()?.type==='actor'){$('boneSelect')?.focus();}}return;}
   }
@@ -566,6 +575,7 @@ async function init(){
       get world(){return world;},get eye(){return eye;},get camera(){return camera;},get tool(){return tool;},
       get bone(){return bone;},set bone(v){bone=v;},get playing(){return playing;},
       canvas,viewport,select,selected,current,edit,remember,notify,dialog,refreshUI,refreshInspector,
+      place:()=>freePlacement(projectData,world?.bounds),
       setTool,changeFrame,rayAt,screen,frameSelection,menu,icon,download,
       redraw(){dirty=true;},save(){invalidate();},stopPlayback(){if(playing)togglePlay();}
     });

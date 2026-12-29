@@ -42,7 +42,7 @@ export function installAdvanced(api){
       '<label class="prop-label">Constraint</label><select class="prop-input" id="constraintType">'+['none','copyLocation','copyRotation','trackTo'].map(t=>'<option '+((o.constraint?.type||'none')===t?'selected':'')+' value="'+t+'">'+({none:'None',copyLocation:'Copy location',copyRotation:'Copy rotation',trackTo:'Track to'}[t])+'</option>').join('')+'</select>'+
       '<label class="prop-label">Target</label><select class="prop-input" id="constraintTarget">'+opts(o.constraint?.target)+'</select><p class="prop-help">Parenting uses local transforms.</p>';
     $('inspectorContent').append(el);
-    $('graphParent').onchange=e=>api.edit(()=>{o.parentId=e.target.value||undefined;});
+    $('graphParent').onchange=e=>api.edit(()=>{o.parentId=e.target.value||undefined;if(o.parentId)delete o.parentActor;});
     const constraint=()=>api.edit(()=>{const type=$('constraintType').value,target=$('constraintTarget').value;o.constraint=type==='none'||!target?undefined:{type,target};});
     $('constraintType').onchange=constraint;$('constraintTarget').onchange=()=>{
       const target=$('constraintTarget').value;if(target&&$('constraintType').value==='none')$('constraintType').value='trackTo';constraint();

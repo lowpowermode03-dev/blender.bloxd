@@ -87,13 +87,14 @@ export function buildWorld(project,resources,showGrid=true,helpers=true){
     if(!obj.visible)continue;
     const value=evaluate(obj,project.frame);
     let m=objectMatrix(project,obj,evaluate,matrices);
-    if(obj.parentActor){
+    if(obj.type==='item'&&obj.parentActor){
       const parent=project.objects.find(o=>o.id===obj.parentActor&&o.type==='actor');
       if(parent){
         if(!parent.visible)continue;
         const p=evaluate(parent,project.frame),i=obj.hand==='left'?4:6;
         const hand=[...bonePivots[i]];hand[1]-=.24;hand[2]+=.10;
-        m=multiply(compose(p.pos,p.rot,p.scale),multiply(boneMatrices(p.pose)[i],multiply(translate(hand),m)));
+        const parentMatrix=objectMatrix(project,parent,evaluate,matrices);
+        m=multiply(parentMatrix,multiply(boneMatrices(p.pose)[i],multiply(translate(hand),m)));
       }
     }
     const before=new Map([...batch.groups].map(([k,v])=>[k,v.length]));
@@ -167,12 +168,17 @@ export function buildWorld(project,resources,showGrid=true,helpers=true){
       modelGeometry(batch,resources.rig,m,obj.texture||'white',value.pose);
       // Optional rigid cosmetic meshes use the same skeleton and skin atlas.
       const config=obj.appearance||resources.data.presets[obj.preset]||{};
-      const meshes=new Set(obj.attachments||[]);
-      for(const id of Object.values(config)){
+      const meshes=new Map((obj.attachments||[]).map(name=>[name,[1,1,1]]));
+      for(const slot of ['skin','head','eyebrows','eyes','body','legs','shoes','hat','back','hands']){
+        const id=config[slot];
         const item=resources.itemsById[id];
-        for(const a of item?.[3]||[])meshes.add(a[0]+'|'+a[1]);
+        for(const a of item?.[3]||[]){
+          const tint=Array.isArray(a[4])&&a[4].length===3&&a[4].every(Number.isFinite)?a[4].map(v=>Math.max(0,Math.min(255,v))/255):[1,1,1];
+          meshes.set(a[0]+'|'+a[1],tint);
+        }
       }
-      for(const mesh of meshes)if(resources.rig.meshes[mesh])modelGeometry(batch,resources.rig,m,'models',value.pose,mesh);
+      for(const [mesh,tint] of meshes)if(Object.hasOwn(resources.rig.meshes||{},mesh))
+        modelGeometry(batch,resources.rig,m,'models',value.pose,mesh,tint);
     } else if(obj.type==='block'){
       const t=tile(obj.tile),material=obj.tile==='grass_block_side'?grass:t;
       const part=(p,s)=>box(batch,multiply(m,compose(p,[0,0,0],s)),'tiles',material);
@@ -184,7 +190,7 @@ export function buildWorld(project,resources,showGrid=true,helpers=true){
     } else if(obj.type==='mob'||obj.type==='item'){
       const res=resources.models.get(obj.asset);
       if(res){
-        const {lo,hi,model,key}=res, size=Math.max(...hi.map((v,i)=>v-lo[i]))||1, factor=obj.type==='mob'?BLOCK_SIZE:(obj.parentActor?.length ? .65 : .72)/size;
+        const {lo,hi,model,key}=res, size=Math.max(...hi.map((v,i)=>v-lo[i]))||1, factor=obj.type==='mob'?BLOCK_SIZE:(obj.type==='item'&&obj.parentActor ? .65 : .72)/size;
         const center=[(lo[0]+hi[0])/2,lo[1],(lo[2]+hi[2])/2];
         const local=multiply(m,multiply(compose([0,0,0],[0,0,0],[factor,factor,factor]),compose(center.map(v=>-v),[0,0,0],[1,1,1])));
         if(model.nodes)mobGeometry(batch,model,local,key,value.pose);else modelGeometry(batch,model,local,key);
